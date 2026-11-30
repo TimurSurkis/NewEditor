@@ -180,8 +180,6 @@ it.each([
   ['> alphabeta', { caretAfter: 'alpha' }],
   ['[alphabeta][Ref]\n\n[Ref]: /x', { caretAfter: 'alpha' }],
   ['`alphabeta`', { caretAfter: 'alpha' }],
-  ['abc', { caretAfter: 'abc' }],
-  ['abc', { caretAfter: '' }],
   ['A &amp; B', { caretAfter: '&a' }],
 ] as const)('unsupported не меняет состояние: %s', (text, selected) => {
   expect(

@@ -133,6 +133,7 @@ export function planParagraphEdit(
   parsed: ParsedMarkdown,
   selection: SourceSelection,
   action: ParagraphAction,
+  lineEnding = preferredLineEnding(parsed.text),
 ): Result<MarkdownPlan, MarkdownCommandError> {
   if (
     !validSelection(parsed.text, selection) ||
@@ -149,6 +150,40 @@ export function planParagraphEdit(
     };
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
+  if (
+    action.kind === 'split-block' &&
+    from === to &&
+    !parsed.tree.children.some(
+      (node) => sourceRange(node).from <= from && sourceRange(node).to >= to,
+    )
+  ) {
+    // A blank source gap is a real editable empty paragraph in the projection.
+    const before = parsed.text.slice(0, from),
+      after = parsed.text.slice(from);
+    if (
+      (before === '' || /(?:\r\n|\r|\n)[ \t]*$/.test(before)) &&
+      (after === '' || /^[ \t]*(?:\r\n|\r|\n)/.test(after))
+    ) {
+      const insert = lineEnding + lineEnding;
+      const preview = parseMarkdown(before + insert + after);
+      if (
+        preview.tree.children.length !== parsed.tree.children.length ||
+        preview.tree.children.some(
+          (node, i) =>
+            node.type !== parsed.tree.children[i]!.type ||
+            visible(node) !== visible(parsed.tree.children[i]!),
+        )
+      )
+        return unsupported();
+      return {
+        ok: true,
+        value: {
+          body: { changes: [{ from, to, insert }] },
+          selection: { anchor: from + insert.length, head: from + insert.length },
+        },
+      };
+    }
+  }
   if (action.kind === 'insert-text' && action.text === '' && from === to)
     return { ok: true, value: { body: { changes: [] }, selection } };
   const index = parsed.tree.children.findIndex(
@@ -162,6 +197,30 @@ export function planParagraphEdit(
     /^:::[\w-]+/.test(parsed.text.slice(sourceRange(block).from))
   )
     return unsupported();
+  if (
+    action.kind === 'split-block' &&
+    block.type === 'heading' &&
+    !block.children.length &&
+    from === to
+  ) {
+    const range = sourceRange(block);
+    const preview = parseMarkdown(parsed.text.slice(0, range.from) + parsed.text.slice(range.to));
+    const expected = parsed.tree.children.filter((node) => node !== block);
+    if (
+      preview.tree.children.length !== expected.length ||
+      preview.tree.children.some(
+        (node, i) => node.type !== expected[i]!.type || visible(node) !== visible(expected[i]!),
+      )
+    )
+      return unsupported();
+    return {
+      ok: true,
+      value: {
+        body: { changes: [{ ...range, insert: '' }] },
+        selection: { anchor: range.from, head: range.from },
+      },
+    };
+  }
   const content = contentRange(block);
   if (!content || !visibleBoundary(parsed, block, from) || !visibleBoundary(parsed, block, to))
     return unsupported();
@@ -173,7 +232,7 @@ export function planParagraphEdit(
       ? { source: '', visible: '' }
       : fragment(parsed, block.children, to, content.to);
   if (!before || !after) return unsupported();
-  const eol = preferredLineEnding(parsed.text),
+  const eol = lineEnding,
     range = sourceRange(block);
   const tail = block.type === 'paragraph' ? parsed.text.slice(content.to, range.to) : '';
   if (!/^[ \t]*$/.test(tail)) return unsupported();
@@ -214,16 +273,16 @@ export function planParagraphEdit(
     replaced = 2;
     expected = [{ type: 'paragraph', text: left.visible + leftTail + right.visible }];
   } else if (action.kind === 'split-block') {
-    if (!before.visible || !after.visible)
-      return unsupported(
-        'Enter на краю/в пустом блоке ещё не подключён; ввод сохранён для исходного режима',
-      );
     insert = prefix + before.source + eol + eol + after.source + tail;
     caret = start + prefix.length + before.source.length + eol.length * 2;
     expected = [
       { type: block.type as 'paragraph' | 'heading', text: before.visible },
       { type: 'paragraph', text: after.visible },
-    ];
+    ].filter((part) => part.text !== '') as typeof expected;
+    if (!before.visible && block.type === 'heading') {
+      insert = eol + eol + after.source + tail;
+      caret = start + eol.length * 2;
+    }
   } else {
     if (action.kind === 'hard-break' && block.type !== 'paragraph')
       return unsupported('Hard break поддерживается в обычном абзаце');

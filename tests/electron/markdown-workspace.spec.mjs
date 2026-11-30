@@ -418,6 +418,208 @@ async function plainPaste(page, text) {
   }, text);
 }
 
+async function selectVisualBlocks(page, first, last = first) {
+  await page.locator('.workspace-visual-editor .ProseMirror').focus();
+  await page.evaluate(
+    ({ first, last }) => {
+      const root = document.querySelector('.workspace-visual-editor .ProseMirror');
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+      const a = nodes.find((n) => n.textContent.includes(first)),
+        b = nodes.find((n) => n.textContent.includes(last));
+      const range = document.createRange();
+      range.setStart(a, a.textContent.indexOf(first));
+      range.setEnd(b, b.textContent.indexOf(last) + last.length);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    },
+    { first, last },
+  );
+  await expect.poll(() => page.evaluate(() => window.getSelection().toString())).not.toBe('');
+}
+
+for (const id of ['MV-06', 'MV-07', 'MV-08', 'MV-09', 'MV-14']) {
+  test(`P6.2 containers: ${id}, visual → undo/redo → save/reopen CRLF`, async () => {
+    const cases = JSON.parse(
+      await readFile('docs/specifications/fixtures/spec-markdown-v1-cases.json', 'utf8'),
+    ).cases;
+    const c = cases.find((c) => c.id === id);
+    const source = c.source.replaceAll('\n', '\r\n'),
+      expected = c.expected.replaceAll('\n', '\r\n');
+    const f = await fixture(source);
+    try {
+      await f.mode(true);
+      const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+      if (id === 'MV-06') {
+        await visualSelection(f, 'beta', 'start');
+        await editor.press('Enter');
+      } else if (id === 'MV-07') {
+        const empty = f.page.locator('.workspace-visual-editor li ul li p');
+        await empty.click();
+        await editor.press('End');
+        await editor.press('Enter');
+      } else if (id === 'MV-08') {
+        await selectVisualBlocks(f.page, 'alpha', 'beta');
+        await f.page.getByRole('button', { name: 'Нумерованный список', exact: true }).click();
+      } else if (id === 'MV-09') {
+        await visualSelection(f, 'beta');
+        await editor.press('Tab');
+        await expect(f.page.locator('.workspace-visual-editor li ul li p')).toHaveText('beta');
+        await editor.press('Shift+Tab');
+        await expect(f.page.locator('.workspace-visual-editor li ul')).toHaveCount(0);
+        await editor.press('Tab');
+      } else {
+        await selectVisualBlocks(f.page, 'first', 'second');
+        await f.page.getByRole('button', { name: 'Цитата', exact: true }).click();
+      }
+      await f.mode(false);
+      await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
+        expected.split('\r\n'),
+      );
+      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+      await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
+        source.split('\r\n'),
+      );
+      await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+      expect(await readFile(f.path, 'utf8')).toBe(expected);
+      await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
+      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await f.mode(true);
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('P6.2 containers: checkbox, IME, split task и join идут через общую историю', async () => {
+  const source = '- [x] alphabeta\r\n- [ ] end\r\n',
+    f = await fixture(source);
+  try {
+    await f.mode(true);
+    const check = f.page.getByRole('checkbox', { name: 'Задача' }).first();
+    await check.click();
+    await expect(check).not.toBeChecked();
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(check).toBeChecked();
+    const editor = await visualSelection(f, 'beta', 'start');
+    const cdp = await f.app.context().newCDPSession(f.page);
+    await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
+    await expect(f.page.getByRole('button', { name: 'Список задач', exact: true })).toBeDisabled();
+    await cdp.send('Input.insertText', { text: '中' });
+    await expect(f.page.locator('.workspace-visual-editor li p').first()).toHaveText('alpha中beta');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await visualSelection(f, 'beta', 'start');
+    await editor.press('Enter');
+    await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
+    await expect(f.page.getByRole('checkbox', { name: 'Задача' }).nth(1)).not.toBeChecked();
+    // Different task states are incompatible: no checkbox is silently lost.
+    await editor.press('Backspace');
+    await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('');
+    await f.page
+      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
+      .click();
+    await f.mode(false);
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
+      '- [x] alpha',
+      '- [ ] beta',
+      '- [ ] end',
+      '',
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 containers: пустой task, обычные края Enter и выход из пустой цитаты', async () => {
+  const f = await fixture('- [ ] \r\n\r\nTail.\r\n');
+  try {
+    await f.mode(true);
+    const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await f.page.locator('.workspace-visual-editor li p').click();
+    await editor.press('Enter');
+    await expect(f.page.locator('.workspace-visual-editor li')).toHaveCount(0);
+    await f.page.keyboard.insertText('first');
+    await expect(f.page.locator('.workspace-visual-editor p').first()).toHaveText('first');
+    await editor.press('End');
+    await editor.press('Enter');
+    await f.page.keyboard.insertText('second');
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText([
+      'first',
+      'second',
+      'Tail.',
+    ]);
+    await f.page.getByRole('button', { name: 'Цитата', exact: true }).click();
+    await editor.press('End');
+    await editor.press('Enter');
+    await editor.press('Enter');
+    await f.page.keyboard.insertText('outside');
+    await expect(f.page.locator('.workspace-visual-editor blockquote p')).toHaveText('second');
+    await expect(f.page.locator('.workspace-visual-editor > .ProseMirror > p').last()).toHaveText(
+      'Tail.',
+    );
+    await f.mode(false);
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
+      'first',
+      '',
+      '> second',
+      '',
+      'outside',
+      '',
+      'Tail.',
+      '',
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 containers: Backspace/Delete соединяют пункты, split с дочерним списком сохраняет pending', async () => {
+  const source = '- alpha\r\n- beta\r\n  - child\r\n\r\nTail.\r\n',
+    f = await fixture(source);
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'beta', 'start');
+    await editor.press('Enter');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('\n');
+    await expect(f.page.locator('.workspace-visual-editor li ul li')).toHaveText('child');
+    await f.page
+      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
+      .click();
+    await visualSelection(f, 'child', 'start');
+    await editor.press('Backspace');
+    await expect(f.page.locator('.workspace-visual-editor li p')).toHaveText([
+      'alpha',
+      'beta',
+      'child',
+    ]);
+    await visualSelection(f, 'beta', 'start');
+    await editor.press('Backspace');
+    await expect(f.page.locator('.workspace-visual-editor li p')).toHaveText([
+      'alphabeta',
+      'child',
+    ]);
+    await visualSelection(f, 'alphabeta', 'end');
+    await editor.press('Delete');
+    await expect(f.page.locator('.workspace-visual-editor li p')).toHaveText(['alphabetachild']);
+    await f.mode(false);
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
+      '- alphabetachild',
+      '',
+      'Tail.',
+      '',
+    ]);
+    expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P6.2 structure: Enter внутри inline-стиля, общая undo/redo и точные CRLF после save/reopen', async () => {
   const source = '# Title\r\n\r\n**alphabeta**\r\n\r\nTail.\r\n',
     f = await fixture(source, true);

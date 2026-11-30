@@ -75,10 +75,41 @@ export function MarkdownToolbar({
             {label}
           </button>
         ))}
+        {(['quote', 'bullet', 'ordered', 'task', 'indent', 'outdent'] as const).map((key) => {
+          const status = state.containers[key];
+          const label = {
+            quote: 'Цитата',
+            bullet: 'Маркированный список',
+            ordered: 'Нумерованный список',
+            task: 'Список задач',
+            indent: 'Увеличить отступ',
+            outdent: 'Уменьшить отступ',
+          }[key];
+          return (
+            <button
+              key={key}
+              aria-pressed={status?.active ?? false}
+              title={status?.reason ?? label}
+              disabled={disabled || state.composing || !!status?.reason}
+              onClick={() =>
+                void editor.format(
+                  id,
+                  key === 'quote'
+                    ? { kind: 'set-quote', enabled: status?.active !== true }
+                    : key === 'indent' || key === 'outdent'
+                      ? { kind: key === 'indent' ? 'indent-list' : 'outdent-list' }
+                      : { kind: 'set-list', style: key },
+                )
+              }
+            >
+              {label}
+            </button>
+          );
+        })}
       </div>
       <p className="source-warning">
-        P6.2 в работе: подключены режимы, базовые стили и разделение/соединение непустых абзацев.
-        Enter на краю блока, списки/таблицы, диалоги ссылок и оптимизация visual ещё не завершены.
+        P6.2 в работе: подключены базовые стили, списки и цитаты. Неоднозначные структурные
+        диапазоны требуют исходный режим; таблицы, диалоги ссылок и оптимизация ещё не завершены.
         Изображения пока показаны метками, без загрузки.
       </p>
     </>

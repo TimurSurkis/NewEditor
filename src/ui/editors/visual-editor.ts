@@ -1,8 +1,8 @@
 import { EditorState, TextSelection, NodeSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
-import { markdownAction, planParagraphEdit, visualInsert } from '../../formats';
-import type { ParagraphAction } from '../../formats';
+import { planContainerEdit, visualInsert } from '../../formats';
+import type { StructuralAction } from '../../formats';
 import type { CommandError } from '../../application';
 import type { Result, TextChange } from '../../core';
 import type { EditorFactory, EditorFrame, EditorHost, EditorInstance } from './contracts';
@@ -88,6 +88,19 @@ class VisualEditor implements EditorInstance {
         }
         const selection = this.view.state.selection;
         if (
+          event.key === 'Tab' &&
+          !this.composition.active &&
+          !event.isComposing &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey
+        ) {
+          if (this.codeSelection(selection.from, selection.to))
+            this.replace(selection.from, selection.to, '  ');
+          else this.paragraph({ kind: event.shiftKey ? 'outdent-list' : 'indent-list' }, null);
+          return true;
+        }
+        if (
           !this.composition.active &&
           !event.isComposing &&
           !event.ctrlKey &&
@@ -100,7 +113,7 @@ class VisualEditor implements EditorInstance {
         ) {
           this.paragraph(
             { kind: event.key === 'Backspace' ? 'join-backward' : 'join-forward' },
-            null,
+            '',
           );
           return true;
         }
@@ -206,14 +219,14 @@ class VisualEditor implements EditorInstance {
             event.preventDefault();
             if (this.composition.active || this.composition.error) return true;
             const from = Number(target.dataset['taskFrom']);
-            const body = markdownAction(
+            const plan = planContainerEdit(
               this.projection.parsed,
               { anchor: from, head: from },
               { kind: 'set-task', checked: target.checked },
             );
-            const tx = body.ok
-              ? edit(this.frame, body.value.changes, { anchor: from, head: from })
-              : body;
+            const tx = plan.ok
+              ? edit(this.frame, plan.value.body.changes, this.frame.selection)
+              : { ok: false as const, error: { ...plan.error, retryable: false } };
             const result = tx.ok ? this.host.dispatch(tx.value) : tx;
             if (result.ok) this.render(result.value);
             else host.reportError(result.error, null);
@@ -308,7 +321,7 @@ class VisualEditor implements EditorInstance {
     else this.replace(from, to, text);
   }
   private paragraph(
-    action: ParagraphAction,
+    action: StructuralAction,
     pending: string | null,
     from = this.view.state.selection.from,
     to = this.view.state.selection.to,
@@ -318,7 +331,7 @@ class VisualEditor implements EditorInstance {
       anchor: toSource(this.projection, from, 1),
       head: toSource(this.projection, to, from === to ? 1 : -1),
     });
-    const plan = planParagraphEdit(this.projection.parsed, selection, action);
+    const plan = planContainerEdit(this.projection.parsed, selection, action);
     const tx = plan.ok
       ? edit(this.frame, plan.value.body.changes, plan.value.selection, null)
       : { ok: false as const, error: { ...plan.error, retryable: false } };

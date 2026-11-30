@@ -6,8 +6,16 @@ import {
   markdownVisibleSelection,
   parseMarkdown,
   planBasicMarkdown,
+  containerState,
+  containerActionReason,
+  planContainerEdit,
 } from '../../formats';
-import type { BasicMarkdownAction, InlineStyle, ParsedMarkdown } from '../../formats';
+import type {
+  BasicMarkdownAction,
+  ContainerAction,
+  InlineStyle,
+  ParsedMarkdown,
+} from '../../formats';
 import type {
   EditorFactory,
   EditorFrame,
@@ -23,6 +31,14 @@ export interface SourceView {
   readonly markdown: boolean;
   readonly mode: EditorMode;
   readonly inline: Readonly<Record<InlineStyle, boolean | 'mixed' | undefined>>;
+  readonly containers: Readonly<
+    Partial<
+      Record<
+        'quote' | 'bullet' | 'ordered' | 'task' | 'indent' | 'outdent',
+        { readonly active: boolean | 'mixed'; readonly reason: string | null }
+      >
+    >
+  >;
   readonly editable: boolean;
   readonly selection: SourceSelection;
   readonly composing: boolean;
@@ -41,6 +57,7 @@ export interface SourceView {
 const empty: SourceView = Object.freeze({
   markdown: false,
   mode: 'source',
+  containers: Object.freeze({}),
   inline: Object.freeze({
     strong: undefined,
     emphasis: undefined,
@@ -178,6 +195,21 @@ export class WorkspaceEditor {
     entry.view = Object.freeze({
       ...entry.view,
       markdown: session.edit.document.format === 'markdown',
+      containers:
+        entry.parsed?.text === session.edit.document.text
+          ? Object.fromEntries(
+              (['quote', 'bullet', 'ordered', 'task', 'indent', 'outdent'] as const).map((key) => {
+                const active =
+                  key === 'indent' || key === 'outdent'
+                    ? false
+                    : containerState(entry.parsed!, selection, key);
+                return [
+                  key,
+                  { active, reason: containerActionReason(entry.parsed!, selection, key) },
+                ];
+              }),
+            )
+          : {},
       inline: Object.freeze(
         Object.fromEntries(
           (['strong', 'emphasis', 'strike', 'code'] as const).map((style) => [
@@ -295,14 +327,17 @@ export class WorkspaceEditor {
   }
   format(
     id: string,
-    action: BasicMarkdownAction | { readonly kind: 'toggle-inline'; readonly style: InlineStyle },
+    action:
+      | BasicMarkdownAction
+      | ContainerAction
+      | { readonly kind: 'toggle-inline'; readonly style: InlineStyle },
   ): Promise<void> {
     const requested = { ...action };
     return this.run(id, (entry) => {
       if (!entry.view.markdown) return;
       const parsed = this.parse(entry),
         frame = this.frame(entry);
-      const chosen: BasicMarkdownAction =
+      const chosen: BasicMarkdownAction | ContainerAction =
         requested.kind === 'toggle-inline'
           ? {
               kind: 'inline',
@@ -310,7 +345,10 @@ export class WorkspaceEditor {
               enabled: markdownStyleState(parsed, frame.selection, requested.style) !== true,
             }
           : requested;
-      const plan = planBasicMarkdown(parsed, frame.selection, chosen);
+      const plan =
+        chosen.kind === 'inline' || chosen.kind === 'heading'
+          ? planBasicMarkdown(parsed, frame.selection, chosen)
+          : planContainerEdit(parsed, frame.selection, chosen);
       if (!plan.ok) {
         this.report(id, plan.error.message);
         return;

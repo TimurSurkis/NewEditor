@@ -307,7 +307,18 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           descendants(node).some((child) => child.type === 'html'))
       )
         created = opaque(node, position);
-      else if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell')
+      else if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
+        if (!node.children.length) {
+          spans.push({
+            from: range.to,
+            to: range.to,
+            pmFrom: position + 1,
+            pmTo: position + 1,
+            map: { text: '', boundaries: [0] },
+            context: 'text',
+            editable: true,
+          });
+        }
         created = make(
           node.type === 'tableCell' ? 'table_cell' : node.type,
           node.type === 'heading'
@@ -317,7 +328,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
               : null,
           inline(node.children, position + 1),
         );
-      else if (
+      } else if (
         node.type === 'blockquote' ||
         node.type === 'list' ||
         node.type === 'listItem' ||
@@ -349,7 +360,86 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
             offset += row[0]!.nodeSize;
             return row;
           });
-        } else children = blocks(node.children, position + 1, tableHeader);
+        } else if (node.type === 'listItem') {
+          const raw = text.slice(range.from, range.to);
+          const emptyTask = /^(?:[-+*]|\d+[.)])[ \t]+\[[ xX]\][ \t]*$/.test(raw);
+          const heading =
+            node.children.length === 1 && node.children[0]?.type === 'heading'
+              ? node.children[0]
+              : null;
+          const pendingDash =
+            heading &&
+            /^[^\r\n]+(?:\r\n|\r|\n) {2,}-[ \t]*$/.test(
+              text.slice(sourceRange(heading).from, sourceRange(heading).to),
+            );
+          if (pendingDash && heading) {
+            const paragraph = make('paragraph', null, inline(heading.children, position + 2));
+            const at = range.to;
+            const pm = position + 1 + paragraph.nodeSize + 3;
+            spans.push({
+              from: at,
+              to: at,
+              pmFrom: pm,
+              pmTo: pm,
+              map: { text: '', boundaries: [0] },
+              context: 'text',
+              editable: true,
+            });
+            children = [
+              paragraph,
+              make('bullet_list', null, [
+                make('list_item', { checked: null, from: text.lastIndexOf('-', at) }, [
+                  make('paragraph'),
+                ]),
+              ]),
+            ];
+          } else if (!node.children.length || emptyTask) {
+            const lineEnd = range.to + (/^[ \t]*/.exec(text.slice(range.to))?.[0].length ?? 0);
+            spans.push({
+              from: lineEnd,
+              to: lineEnd,
+              pmFrom: position + 2,
+              pmTo: position + 2,
+              map: { text: '', boundaries: [0] },
+              context: 'text',
+              editable: true,
+            });
+            children = [make('paragraph')];
+            if (emptyTask && attrs) Object.assign(attrs, { checked: /\[[xX]\]/.test(raw) });
+          } else children = blocks(node.children, position + 1, tableHeader);
+        } else if (node.type === 'blockquote' && !node.children.length) {
+          const at = range.to + (/^[ \t]*/.exec(text.slice(range.to))?.[0].length ?? 0);
+          spans.push({
+            from: at,
+            to: at,
+            pmFrom: position + 2,
+            pmTo: position + 2,
+            map: { text: '', boundaries: [0] },
+            context: 'text',
+            editable: true,
+          });
+          children = [make('paragraph')];
+        } else {
+          children = blocks(node.children, position + 1, tableHeader);
+          if (node.type === 'blockquote' && node.children.length) {
+            const end = sourceRange(node.children.at(-1)!).to;
+            const gap = text.slice(end, range.to);
+            if ((gap.match(/\r\n|\r|\n/g)?.length ?? 0) >= 2 && /^[> \t\r\n]*$/.test(gap)) {
+              const at = range.to + (/^[ \t]*/.exec(text.slice(range.to))?.[0].length ?? 0);
+              const pm = position + 2 + children.reduce((n, c) => n + c.nodeSize, 0);
+              spans.push({
+                from: at,
+                to: at,
+                pmFrom: pm,
+                pmTo: pm,
+                map: { text: '', boundaries: [0] },
+                context: 'text',
+                editable: true,
+              });
+              children.push(make('paragraph'));
+            }
+          }
+        }
         created = make(name, attrs, children);
       } else if (node.type === 'code') {
         const raw = text.slice(range.from, range.to),
@@ -369,18 +459,50 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     }
     return result;
   }
-  const children = blocks(parsed.tree.children, 0);
-  if (!children.length) {
+  const children: PMNode[] = [];
+  let pm = 0,
+    previousEnd = 0;
+  const emptyParagraph = (from: number) => {
     children.push(make('paragraph'));
     spans.push({
-      from: 0,
-      to: 0,
-      pmFrom: 1,
-      pmTo: 1,
+      from,
+      to: from,
+      pmFrom: pm + 1,
+      pmTo: pm + 1,
       map: { text: '', boundaries: [0] },
       context: 'text',
       editable: true,
     });
+    pm += 2;
+  };
+  for (const node of parsed.tree.children) {
+    const range = sourceRange(node),
+      gap = text.slice(previousEnd, range.from);
+    const endings = [...gap.matchAll(/\r\n|\r|\n/g)];
+    if (/^\s*$/.test(gap)) {
+      if (previousEnd === 0) {
+        for (let i = 0; i + 1 < endings.length; i += 2)
+          emptyParagraph(i === 0 ? 0 : endings[i - 1]!.index! + endings[i - 1]![0].length);
+      } else {
+        for (let i = 1; i + 1 < endings.length; i += 2)
+          emptyParagraph(previousEnd + endings[i]!.index! + endings[i]![0].length);
+      }
+    }
+    const created = blocks([node], pm);
+    children.push(...created);
+    pm += created.reduce((n, c) => n + c.nodeSize, 0);
+    previousEnd = range.to;
+  }
+  if (children.length && /^\s*$/.test(text.slice(previousEnd))) {
+    const endings = [...text.slice(previousEnd).matchAll(/\r\n|\r|\n/g)];
+    for (let i = 1; i < endings.length; i += 2)
+      emptyParagraph(previousEnd + endings[i]!.index! + endings[i]![0].length);
+  }
+  if (!children.length) {
+    emptyParagraph(0);
+    const endings = [...text.matchAll(/\r\n|\r|\n/g)];
+    for (let i = 1; i < endings.length; i += 2)
+      emptyParagraph(endings[i]!.index! + endings[i]![0].length);
   }
   return { parsed, doc: visualSchema.nodes['doc']!.create(null, children), spans };
 }

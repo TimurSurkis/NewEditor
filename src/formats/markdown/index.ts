@@ -12,3 +12,4 @@ export type { TextMap } from './source-map';
 export type { Nodes, Root } from 'mdast';
 export * from './basic-formatting';
 export * from './paragraph-editing';
+export * from './container-editing';

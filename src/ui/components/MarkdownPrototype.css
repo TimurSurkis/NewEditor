@@ -87,6 +87,10 @@
   display: flex;
   gap: 8px;
 }
+.ProseMirror li[data-task-item] > div {
+  flex: 1;
+  min-width: 0;
+}
 .ProseMirror [data-opaque] {
   color: #596474;
   border: 1px dashed #aab5c4;

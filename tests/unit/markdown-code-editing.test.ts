@@ -154,13 +154,16 @@ it('однострочная правка indented code не нормализу�
     '\tnew\r\n    next',
   );
 });
-it.each(['    old', '\told', '```js\nold'])('Enter в конце %j не теряется при повторном разборе', source => {
-  const result = run(source, source.length, { kind: 'insert-text', text: '\n' });
-  const code = parseMarkdown(result.text).tree.children[0];
-  expect(code?.type).toBe('code');
-  if (code?.type === 'code') expect(code.value).toBe('old\n');
-  expect(result.plan.selection.head).toBe(result.text.indexOf('old') + 4);
-});
+it.each(['    old', '\told', '```js\nold'])(
+  'Enter в конце %j не теряется при повторном разборе',
+  (source) => {
+    const result = run(source, source.length, { kind: 'insert-text', text: '\n' });
+    const code = parseMarkdown(result.text).tree.children[0];
+    expect(code?.type).toBe('code');
+    if (code?.type === 'code') expect(code.value).toBe('old\n');
+    expect(result.plan.selection.head).toBe(result.text.indexOf('old') + 4);
+  },
+);
 it.each(['```js\nold\n`````  ', '```js\nold\n', '```js\nold'])(
   'нетронутый closing/unclosed fence сохраняется %j',
   (source) => {

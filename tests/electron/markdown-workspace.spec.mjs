@@ -497,6 +497,15 @@ test('P6.2 code: панель создания/языка/снятия и indent
     await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toContain('    changed\n      x\n    next');
+    await visualSelection(f, 'next', 'end');
+    await editor.press('Enter');
+    await f.page.keyboard.insertText('last');
+    await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
+      'changed\n  x\nnext\nlast',
+    );
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toContain('```\nchanged\n  x\nnext\nlast\n```');
   } finally {
     await f.cleanup();
   }

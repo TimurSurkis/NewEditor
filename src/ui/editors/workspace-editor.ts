@@ -9,12 +9,19 @@ import {
   containerState,
   containerActionReason,
   planContainerEdit,
+  planTableEdit,
+  planCodeEdit,
+  tableContext,
+  sourceRange,
 } from '../../formats';
 import type {
   BasicMarkdownAction,
   ContainerAction,
   InlineStyle,
   ParsedMarkdown,
+  TableAction,
+  CodeAction,
+  TableAlignment,
 } from '../../formats';
 import type {
   EditorFactory,
@@ -28,6 +35,15 @@ import { visualEditor } from './visual-editor';
 import { boundedSelection, edit } from './transaction';
 
 export interface SourceView {
+  readonly block: 'code' | 'rule' | 'text' | 'protected' | null;
+  readonly sourceRevision: number;
+  readonly table: {
+    readonly row: number;
+    readonly column: number;
+    readonly rows: number;
+    readonly columns: number;
+    readonly alignment: TableAlignment;
+  } | null;
   readonly markdown: boolean;
   readonly mode: EditorMode;
   readonly inline: Readonly<Record<InlineStyle, boolean | 'mixed' | undefined>>;
@@ -55,6 +71,9 @@ export interface SourceView {
   readonly canRedo: boolean;
 }
 const empty: SourceView = Object.freeze({
+  block: null,
+  sourceRevision: 0,
+  table: null,
   markdown: false,
   mode: 'source',
   containers: Object.freeze({}),
@@ -194,7 +213,34 @@ export class WorkspaceEditor {
       to = Math.max(selection.anchor, selection.head);
     entry.view = Object.freeze({
       ...entry.view,
+      sourceRevision: session.edit.document.sourceRevision,
+      table: (() => {
+        if (entry.parsed?.text !== session.edit.document.text) return null;
+        const context = tableContext(entry.parsed, selection);
+        return context
+          ? {
+              row: context.row,
+              column: context.column,
+              rows: context.table.children.length - 1,
+              columns: context.table.children[0]!.children.length,
+              alignment: context.table.align?.[context.column] ?? null,
+            }
+          : null;
+      })(),
       markdown: session.edit.document.format === 'markdown',
+      block: (() => {
+        if (entry.parsed?.text !== session.edit.document.text) return null;
+        const block = entry.parsed.tree.children.find(
+          (n) => sourceRange(n).from <= from && sourceRange(n).to >= to,
+        );
+        return block?.type === 'code'
+          ? 'code'
+          : block?.type === 'thematicBreak'
+            ? 'rule'
+            : !block || block.type === 'paragraph' || block.type === 'heading'
+              ? 'text'
+              : 'protected';
+      })(),
       containers:
         entry.parsed?.text === session.edit.document.text
           ? Object.fromEntries(
@@ -330,14 +376,21 @@ export class WorkspaceEditor {
     action:
       | BasicMarkdownAction
       | ContainerAction
+      | TableAction
+      | CodeAction
       | { readonly kind: 'toggle-inline'; readonly style: InlineStyle },
+    expectedRevision?: number,
   ): Promise<void> {
     const requested = { ...action };
     return this.run(id, (entry) => {
       if (!entry.view.markdown) return;
       const parsed = this.parse(entry),
         frame = this.frame(entry);
-      const chosen: BasicMarkdownAction | ContainerAction =
+      if (expectedRevision !== undefined && parsed.sourceRevision !== expectedRevision) {
+        this.report(id, 'Документ изменился, откройте диалог таблицы заново');
+        return;
+      }
+      const chosen: BasicMarkdownAction | ContainerAction | TableAction | CodeAction =
         requested.kind === 'toggle-inline'
           ? {
               kind: 'inline',
@@ -345,10 +398,27 @@ export class WorkspaceEditor {
               enabled: markdownStyleState(parsed, frame.selection, requested.style) !== true,
             }
           : requested;
+      const codeBody = parsed.tree.children.some(
+        (node) =>
+          node.type === 'code' &&
+          sourceRange(node).from <= Math.min(frame.selection.anchor, frame.selection.head) &&
+          sourceRange(node).to >= Math.max(frame.selection.anchor, frame.selection.head),
+      );
       const plan =
         chosen.kind === 'inline' || chosen.kind === 'heading'
           ? planBasicMarkdown(parsed, frame.selection, chosen)
-          : planContainerEdit(parsed, frame.selection, chosen);
+          : ((chosen.kind === 'replace-text' || chosen.kind === 'insert-text') && codeBody) ||
+              [
+                'insert-code-block',
+                'remove-code-block',
+                'set-code-language',
+                'thematic-break-insert',
+                'thematic-break-remove',
+              ].includes(chosen.kind)
+            ? planCodeEdit(parsed, frame.selection, chosen as CodeAction)
+            : chosen.kind.startsWith('table-') || chosen.kind === 'replace-text'
+              ? planTableEdit(parsed, frame.selection, chosen as TableAction)
+              : planContainerEdit(parsed, frame.selection, chosen as ContainerAction);
       if (!plan.ok) {
         this.report(id, plan.error.message);
         return;

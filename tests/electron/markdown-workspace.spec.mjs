@@ -252,6 +252,16 @@ test('P6.2 increment: HTML/remote images не исполняются, paste то
     ).toHaveCount(0);
     await paste(null, '<script>globalThis.mdExecuted=true</script>');
     await expect(f.page.getByRole('alert')).toContainText('HTML не вставляется');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
+      '<script>globalThis.mdExecuted=true</script>',
+    );
+    await paste('replacement', '<b>ignored</b>');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
+      '<script>globalThis.mdExecuted=true</script>',
+    );
+    await f.page
+      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
+      .click();
     await paste('line1\n\n', '<b>ignored</b>');
     await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
       'line1\n\n',
@@ -417,6 +427,211 @@ async function plainPaste(page, text) {
     );
   }, text);
 }
+
+test('P6.2 code: MV-10, literal Enter/Tab, undo/redo и точный save/reopen', async () => {
+  const source = 'Before.\r\n\r\n```js title="x"\r\nold\r\n```\r\n\r\nAfter.\r\n';
+  const f = await fixture(source);
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'old');
+    await plainPaste(f.page, '```\nnext');
+    await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText('```\nnext');
+    await expect(
+      f.page.locator('.workspace-visual-editor pre[data-code-language]'),
+    ).toHaveAttribute('data-code-info', 'js title="x"');
+    await editor.press('Enter');
+    await editor.press('Tab');
+    await f.page.keyboard.insertText('*literal*');
+    await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
+      '```\nnext\n  *literal*',
+    );
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const expected = source
+      .replace('```js', '````js')
+      .replace('old', '```\r\nnext\r\n  *literal*')
+      .replace('\r\n```\r\n\r\nAfter', '\r\n````\r\n\r\nAfter');
+    expect(await readFile(f.path, 'utf8')).toBe(expected);
+    await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await f.mode(true);
+    await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
+      '```\nnext\n  *literal*',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 code: панель создания/языка/снятия и indented code', async () => {
+  const f = await fixture('Before.\n\nold\n\n    indented\n    next\n\nTail.\n');
+  try {
+    await f.mode(true);
+    await visualSelection(f, 'old');
+    await f.page.getByLabel('Язык кода', { exact: true }).fill('js');
+    await f.page.getByRole('button', { name: 'Код', exact: true }).click();
+    await expect(
+      f.page.locator('.workspace-visual-editor pre[data-code-language="js"] code'),
+    ).toHaveText('old');
+    await f.page.getByLabel('Язык кода', { exact: true }).fill('ts');
+    await f.page.getByRole('button', { name: 'Применить язык', exact: true }).click();
+    await expect(
+      f.page.locator('.workspace-visual-editor pre[data-code-language="ts"]'),
+    ).toHaveCount(1);
+    await f.page.getByRole('button', { name: 'Снять блок кода', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor p')).toContainText([
+      'Before.',
+      'old',
+      'Tail.',
+    ]);
+    const editor = await visualSelection(f, 'indented');
+    await f.page.keyboard.insertText('changed');
+    await editor.press('Enter');
+    await editor.press('Tab');
+    await f.page.keyboard.insertText('x');
+    await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
+      'changed\n  x\nnext',
+    );
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toContain('    changed\n      x\n    next');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 code: разделитель — вставка и явный Delete атома', async () => {
+  const f = await fixture('Before.\n\nTail.\n');
+  try {
+    await f.mode(true);
+    await visualSelection(f, 'Before.');
+    await f.page.getByRole('button', { name: 'Разделитель', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(1);
+    await f.page.locator('.workspace-visual-editor .ProseMirror').press('Delete');
+    await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(0);
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(1);
+    await f.page.getByRole('button', { name: 'Удалить разделитель', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 code: paste LF/blank/3+ LF и cut через opaque не теряет исходник', async () => {
+  const f = await fixture('old\n\n<script>hidden</script>\n');
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'old');
+    await plainPaste(f.page, '*a*\nb\n\nc');
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText(['*a*b', 'c']);
+    await expect(f.page.locator('.workspace-visual-editor p br')).toHaveCount(1);
+    await plainPaste(f.page, 'x\n\n\ny');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
+      'x\n\n\ny',
+    );
+    await f.page
+      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
+      .click();
+    await editor.focus();
+    await f.page.evaluate(() => {
+      const root = document.querySelector('.workspace-visual-editor .ProseMirror');
+      const range = document.createRange();
+      range.selectNodeContents(root);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+    const prevented = await f.page.evaluate(() => {
+      const event = new window.ClipboardEvent('cut', {
+        clipboardData: new window.DataTransfer(),
+        bubbles: true,
+        cancelable: true,
+      });
+      document.querySelector('.workspace-visual-editor .ProseMirror').dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    expect(prevented).toBe(true);
+    await expect(f.page.locator('.workspace-visual-editor [data-opaque]')).toHaveText(
+      '<script>hidden</script>',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 code: MG-05 — HTML/mermaid и paste/drop инертны, network-журнал пуст', async () => {
+  const payload =
+    '<script src="https://evil.test/script.js">window.pwned=1</script>\n\n<svg onload="window.pwned=1"><image href="https://evil.test/svg" /></svg>\n\n<style>@import "https://evil.test/style";</style>\n\n<iframe src="https://evil.test/frame"></iframe>\n\n<meta http-equiv="refresh" content="0;url=https://evil.test/meta">\n\n<base href="https://evil.test/base/">\n\n```mermaid\ngraph TD; A-->B\n```\n\nold\n';
+  const f = await fixture(payload);
+  const requests = [];
+  f.page.on('request', (request) => {
+    if (/evil\.test/.test(request.url())) requests.push(request.url());
+  });
+  try {
+    await f.mode(true);
+    const root = f.page.locator('.workspace-visual-editor');
+    await expect(root.locator('script,svg,style,iframe,meta,base,img')).toHaveCount(0);
+    await expect(root.locator('pre[data-code-language="mermaid"] code')).toHaveText(
+      'graph TD; A-->B',
+    );
+    await visualSelection(f, 'old');
+    await f.page.evaluate(() => {
+      const data = new window.DataTransfer();
+      data.setData('text/plain', '<svg>*plain*</svg>');
+      data.setData('text/html', '<img src="https://evil.test/paste" onerror="window.pwned=1">');
+      document.querySelector('.workspace-visual-editor .ProseMirror').dispatchEvent(
+        new window.ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await expect(root.locator('p').last()).toHaveText('<svg>*plain*</svg>');
+    await expect(root.locator('script,svg,style,iframe,meta,base,img')).toHaveCount(0);
+    await f.page.evaluate(() => {
+      const data = new window.DataTransfer();
+      data.setData('text/html', '<iframe src="https://evil.test/drop"></iframe>');
+      document
+        .querySelector('.workspace-visual-editor .ProseMirror')
+        .dispatchEvent(
+          new window.DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }),
+        );
+    });
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
+      '<iframe src="https://evil.test/drop"></iframe>',
+    );
+    await f.page
+      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
+      .click();
+    await f.page.evaluate(() => {
+      const data = new window.DataTransfer();
+      data.items.add(new window.File(['x'], 'image.png', { type: 'image/png' }));
+      document
+        .querySelector('.workspace-visual-editor .ProseMirror')
+        .dispatchEvent(
+          new window.DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }),
+        );
+    });
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
+      'image.png',
+    );
+    expect(await f.page.evaluate(() => window.pwned)).toBeUndefined();
+    await f.page.waitForTimeout(100);
+    await test.info().attach('mg-05-network.json', {
+      body: Buffer.from(JSON.stringify(requests, null, 2)),
+      contentType: 'application/json',
+    });
+    expect(requests).toEqual([]);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 async function selectVisualBlocks(page, first, last = first) {
   await page.locator('.workspace-visual-editor .ProseMirror').focus();
@@ -726,6 +941,8 @@ test('P6.2 structure: отказ multiline в таблице сохраняет 
     );
     await editor.press('Enter');
     await editor.press('Backspace');
+    await editor.press('Tab');
+    await editor.press('Shift+Tab');
     await f.page.keyboard.insertText('Z');
     const cdp = await f.app.context().newCDPSession(f.page);
     await cdp.send('Input.imeSetComposition', { text: '新', selectionStart: 1, selectionEnd: 1 });
@@ -756,6 +973,168 @@ test('P6.2 structure: отказ multiline в таблице сохраняет 
       source.split('\n'),
     );
     expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const id of ['MV-11', 'MV-12', 'MV-13']) {
+  test(`P6.2 tables: ${id}, visual → undo/redo → save/reopen CRLF`, async () => {
+    const cases = JSON.parse(
+      await readFile('docs/specifications/fixtures/spec-markdown-v1-cases.json', 'utf8'),
+    ).cases;
+    const c = cases.find((c) => c.id === id);
+    const source = c.source.replaceAll('\n', '\r\n'),
+      expected = c.expected.replaceAll('\n', '\r\n');
+    const f = await fixture(source);
+    try {
+      await f.mode(true);
+      await visualSelection(f, c.selection.select);
+      if (id === 'MV-11') await plainPaste(f.page, 'x|y');
+      else if (id === 'MV-12')
+        await f.page.getByRole('button', { name: 'Добавить столбец', exact: true }).click();
+      else {
+        await f.page.getByLabel('Выравнивание столбца', { exact: true }).selectOption('right');
+        await expect(f.page.locator('.workspace-visual-editor td').nth(1)).toHaveCSS(
+          'text-align',
+          'right',
+        );
+        await expect(f.page.locator('.workspace-visual-editor th').nth(1)).toHaveCSS(
+          'text-align',
+          'right',
+        );
+      }
+      await f.mode(false);
+      await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
+        expected.split('\r\n'),
+      );
+      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+      await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
+        source.split('\r\n'),
+      );
+      await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+      expect(await readFile(f.path, 'utf8')).toBe(expected);
+      await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
+      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await f.mode(true);
+      await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(1);
+      await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('Tail.');
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('P6.2 tables: навигация Enter/Tab/Shift+Tab и новая строка, общая история', async () => {
+  const f = await fixture(
+    'Before.\r\n\r\n| A | B |\r\n| --- | --- |\r\n| one | two |\r\n\r\nTail.\r\n',
+  );
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'A');
+    await editor.press('Shift+Tab');
+    await f.page.keyboard.insertText('!');
+    await expect(f.page.locator('.workspace-visual-editor p').first()).toHaveText('Before.!');
+    await visualSelection(f, 'A');
+    await editor.press('Tab');
+    await f.page.keyboard.insertText('x');
+    await expect(f.page.locator('.workspace-visual-editor th').nth(1)).toHaveText('xB');
+    await editor.press('Enter');
+    await f.page.keyboard.insertText('y');
+    await expect(f.page.locator('.workspace-visual-editor td').first()).toHaveText('yone');
+    await editor.press('Tab');
+    await editor.press('Enter');
+    await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(3);
+    await f.page.keyboard.insertText('new');
+    await expect(f.page.locator('.workspace-visual-editor td').nth(2)).toHaveText('new');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(2);
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(3);
+    await f.page.getByRole('button', { name: 'Удалить строку', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(2);
+    await f.page
+      .getByRole('button', { name: 'Удалить строку', exact: true })
+      .isDisabled()
+      .then((disabled) => expect(disabled).toBe(true));
+    await visualSelection(f, 'two');
+    await f.page.getByRole('button', { name: 'Удалить столбец', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor th')).toHaveCount(1);
+    await expect(
+      f.page.getByRole('button', { name: 'Удалить столбец', exact: true }),
+    ).toBeDisabled();
+    await f.page.getByRole('button', { name: 'Удалить таблицу', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(0);
+    await expect(f.page.locator('.workspace-visual-editor p').last()).toHaveText('Tail.');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 tables: диалог 1×1 и ввод пустых header/data, отмена диалога', async () => {
+  const f = await fixture('Before.\r\n\r\nTail.\r\n');
+  try {
+    await f.mode(true);
+    await visualSelection(f, 'Before.');
+    await f.page.getByRole('button', { name: 'Вставить таблицу…', exact: true }).click();
+    await expect(f.page.getByRole('dialog', { name: 'Создание таблицы' })).toBeVisible();
+    await f.page.getByRole('button', { name: 'Отмена', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(0);
+    await f.page.getByRole('button', { name: 'Вставить таблицу…', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Создать таблицу', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor th')).toHaveText('');
+    await f.page.keyboard.insertText('Header');
+    const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await editor.press('Tab');
+    await f.page.keyboard.insertText('data|x');
+    await expect(f.page.locator('.workspace-visual-editor td')).toHaveText('data|x');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe(
+      'Before.\r\n\r\n| Header |\r\n| --- |\r\n| data\\|x |\r\n\r\nTail.\r\n',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 tables: header-only, первая data-строка и IME в ячейке', async () => {
+  const f = await fixture('| H |\r\n| --- |\r\n\r\nTail.\r\n');
+  try {
+    await f.mode(true);
+    await visualSelection(f, 'H');
+    await f.page.getByLabel('Выравнивание столбца', { exact: true }).selectOption('right');
+    await expect(
+      f.page.getByRole('button', { name: 'Удалить строку', exact: true }),
+    ).toBeDisabled();
+    await f.page.getByRole('button', { name: 'Добавить строку', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor td')).toHaveCount(1);
+    const cdp = await f.app.context().newCDPSession(f.page);
+    await cdp.send('Input.imeSetComposition', { text: '新', selectionStart: 1, selectionEnd: 1 });
+    await cdp.send('Input.insertText', { text: '新' });
+    await expect(f.page.locator('.workspace-visual-editor td')).toHaveText('新');
+    await expect(f.page.locator('.workspace-visual-editor td')).toHaveCSS('text-align', 'right');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe('| H |\r\n| ---: |\r\n| 新 |\r\n\r\nTail.\r\n');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 tables: source-панель выполняет команду без предварительного visual', async () => {
+  const f = await fixture('| A | B |\r\n| --- | --- |\r\n| one | two |\r\n\r\nTail.\r\n');
+  try {
+    await f.search('one');
+    await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Добавить столбец', exact: true }).click();
+    await f.mode(true);
+    await expect(f.page.locator('.workspace-visual-editor th')).toHaveText(['A', '', 'B']);
+    await expect(f.page.locator('.workspace-visual-editor td')).toHaveText(['one', '', 'two']);
   } finally {
     await f.cleanup();
   }

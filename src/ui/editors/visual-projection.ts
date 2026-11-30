@@ -1,5 +1,5 @@
 import { Schema } from 'prosemirror-model';
-import type { Mark, Node as PMNode, NodeSpec } from 'prosemirror-model';
+import type { Mark, Node as PMNode, NodeSpec, TagParseRule } from 'prosemirror-model';
 import {
   descendants,
   imageAltRange,
@@ -7,6 +7,8 @@ import {
   parseMarkdown,
   sourceRange,
   sourceToText,
+  tableCellRange,
+  codeSourceMap,
 } from '../../formats';
 import type { Nodes, ParsedMarkdown, TextMap } from '../../formats';
 
@@ -81,19 +83,45 @@ export const visualSchema = new Schema({
       content: 'inline*',
       whitespace: 'pre',
       parseDOM: [
-        { tag: 'td', preserveWhitespace: 'full' },
-        { tag: 'th', attrs: { header: true }, preserveWhitespace: 'full' },
+        ...(['td', 'th'] as const).map<TagParseRule>((tag) => ({
+          tag,
+          preserveWhitespace: 'full' as const,
+          getAttrs: (element) => ({
+            header: tag === 'th',
+            alignment: ['left', 'center', 'right'].includes(element.style.textAlign)
+              ? element.style.textAlign
+              : null,
+          }),
+        })),
       ],
-      attrs: { header: { default: false } },
-      toDOM: (node) => [node.attrs['header'] ? 'th' : 'td', 0],
+      attrs: { header: { default: false }, alignment: { default: null } },
+      toDOM: (node) => [
+        node.attrs['header'] ? 'th' : 'td',
+        { style: node.attrs['alignment'] ? `text-align: ${node.attrs['alignment']}` : '' },
+        0,
+      ],
     },
     code_block: {
       group: 'block',
       content: 'text*',
       code: true,
       marks: '',
-      parseDOM: [{ tag: 'pre', preserveWhitespace: 'full' }],
-      toDOM: () => ['pre', ['code', 0]],
+      parseDOM: [
+        {
+          tag: 'pre:not([data-opaque])',
+          preserveWhitespace: 'full',
+          getAttrs: (element) => ({
+            info: element.getAttribute('data-code-info') ?? '',
+            language: element.getAttribute('data-code-language') ?? '',
+          }),
+        },
+      ],
+      attrs: { info: { default: '' }, language: { default: '' } },
+      toDOM: (node) => [
+        'pre',
+        { 'data-code-info': node.attrs['info'], 'data-code-language': node.attrs['language'] },
+        ['code', 0],
+      ],
     },
     hard_break: { group: 'inline', inline: true, selectable: false, toDOM: () => ['br'] },
     rule: { group: 'block', atom: true, toDOM: () => ['hr'] },
@@ -295,7 +323,12 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     }
     return result;
   }
-  function blocks(nodes: readonly Nodes[], at: number, tableHeader = false): PMNode[] {
+  function blocks(
+    nodes: readonly Nodes[],
+    at: number,
+    tableHeader = false,
+    alignment: readonly (string | null)[] = [],
+  ): PMNode[] {
     const result: PMNode[] = [];
     let position = at;
     for (const node of nodes) {
@@ -310,8 +343,8 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
       else if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'tableCell') {
         if (!node.children.length) {
           spans.push({
-            from: range.to,
-            to: range.to,
+            from: node.type === 'tableCell' ? tableCellRange(text, node).from : range.to,
+            to: node.type === 'tableCell' ? tableCellRange(text, node).to : range.to,
             pmFrom: position + 1,
             pmTo: position + 1,
             map: { text: '', boundaries: [0] },
@@ -324,7 +357,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           node.type === 'heading'
             ? { level: node.depth }
             : node.type === 'tableCell'
-              ? { header: tableHeader }
+              ? { header: tableHeader, alignment: alignment[result.length] ?? null }
               : null,
           inline(node.children, position + 1),
         );
@@ -356,7 +389,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
         if (node.type === 'table') {
           let offset = position + 1;
           children = node.children.flatMap((child, index) => {
-            const row = blocks([child], offset, index === 0);
+            const row = blocks([child], offset, index === 0, node.align ?? []);
             offset += row[0]!.nodeSize;
             return row;
           });
@@ -420,7 +453,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           });
           children = [make('paragraph')];
         } else {
-          children = blocks(node.children, position + 1, tableHeader);
+          children = blocks(node.children, position + 1, tableHeader, alignment);
           if (node.type === 'blockquote' && node.children.length) {
             const end = sourceRange(node.children.at(-1)!).to;
             const gap = text.slice(end, range.to);
@@ -442,18 +475,39 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
         }
         created = make(name, attrs, children);
       } else if (node.type === 'code') {
-        const raw = text.slice(range.from, range.to),
-          fence = /^(?:`{3,}|~{3,})[^\r\n]*(?:\r\n|\r|\n)/.exec(raw);
-        const start = range.from + (fence?.[0].length ?? 0),
-          normalized = mapText(text.slice(start, range.to));
-        const end = normalized.boundaries[node.value.length];
-        const content =
-          fence && end != null
-            ? literal(text.slice(start, start + end), node.value, start, position + 1, [], 'code')
-            : null;
-        created = content ? make('code_block', null, content) : opaque(node, position);
-      } else if (node.type === 'thematicBreak') created = make('rule');
-      else created = opaque(node, position);
+        const map = parsed.tree.children.includes(node) ? codeSourceMap(text, node) : null;
+        if (map) {
+          const value = node.value.replace(/\r\n|\r/g, '\n');
+          spans.push({
+            from: map.start,
+            to: map.end,
+            pmFrom: position + 1,
+            pmTo: position + 1 + value.length,
+            map: {
+              text: value,
+              boundaries: map.boundaries.map((n) => (n === null ? null : n - map.start)),
+            },
+            context: 'code',
+            editable: true,
+          });
+          created = make(
+            'code_block',
+            { info: map.info, language: node.lang ?? '' },
+            value ? [visualSchema.text(value)] : [],
+          );
+        } else created = opaque(node, position);
+      } else if (node.type === 'thematicBreak') {
+        spans.push({
+          from: range.from,
+          to: range.to,
+          pmFrom: position,
+          pmTo: position + 1,
+          map: null,
+          context: 'text',
+          editable: false,
+        });
+        created = make('rule');
+      } else created = opaque(node, position);
       result.push(created);
       position += created.nodeSize;
     }

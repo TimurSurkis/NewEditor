@@ -3,6 +3,7 @@ import { validSelection } from '../../core';
 import { descendants, markdownAction, parseMarkdown, sourceRange, visualInsert } from './markdown';
 import type { ParsedMarkdown } from './markdown';
 import { mapText } from './source-map';
+import { codeSourceMap } from './code-editing';
 
 export type InlineStyle = 'strong' | 'emphasis' | 'strike' | 'code';
 export type BasicMarkdownAction =
@@ -32,6 +33,10 @@ export function markdownVisibleSelection(
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
   return descendants(parsed.tree).some((node) => {
+    if (node.type === 'code' && parsed.tree.children.includes(node)) {
+      const map = codeSourceMap(parsed.text, node);
+      return !!map && map.boundaries.includes(from) && map.boundaries.includes(to);
+    }
     if (node.type !== 'paragraph' && node.type !== 'heading' && node.type !== 'tableCell')
       return false;
     if (

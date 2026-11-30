@@ -123,6 +123,44 @@ it('TXT не получает visual/Markdown-правки; source-кадры MD
   md.editor.destroy();
 });
 
+it('панель source направляет code replace-text/insert-text к code-planner и общей истории', async () => {
+  const f = fixture('markdown');
+  value(f.type('old'));
+  await f.editor.format(f.id, { kind: 'insert-code-block', language: 'js' });
+  const source = f.app.getSnapshot(f.id)!.edit.document.text;
+  expect(source).toBe('```js\nold\n```');
+  const at = source.indexOf('old');
+  f.host().selectionChanged({ anchor: at, head: at + 3 });
+  await f.editor.format(f.id, { kind: 'replace-text', insert: '```\nnext' });
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('````js\n```\nnext\n````');
+  await f.editor.format(f.id, { kind: 'insert-text', text: '\nlast' });
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toContain('next\nlast');
+  await f.editor.history(f.id);
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('````js\n```\nnext\n````');
+  f.editor.destroy();
+});
+
+it('диалог таблицы не применяет устаревшую ревизию, включая ABA после undo', async () => {
+  const f = fixture('markdown');
+  value(f.type('Before.'));
+  const revision = f.editor.getSnapshot(f.id).sourceRevision;
+  value(f.type('new'));
+  await f.editor.history(f.id);
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('Before.');
+  await f.editor.format(f.id, { kind: 'table-create', rows: 1, columns: 1 }, revision);
+  expect(f.editor.getSnapshot(f.id).error).toContain('Документ изменился');
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('Before.');
+  await f.editor.format(
+    f.id,
+    { kind: 'table-create', rows: 1, columns: 1 },
+    f.editor.getSnapshot(f.id).sourceRevision,
+  );
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('Before.\n\n|  |\n| --- |\n|  |');
+  await f.editor.history(f.id);
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('Before.');
+  f.editor.destroy();
+});
+
 it('mode ожидает IME/flush до уничтожения прежнего движка', async () => {
   const f = fixture('markdown'),
     pending = deferred<Result<void, CommandError>>();

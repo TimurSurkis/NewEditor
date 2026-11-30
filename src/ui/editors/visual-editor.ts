@@ -1,7 +1,13 @@
 import { EditorState, TextSelection, NodeSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
-import { planContainerEdit, visualInsert } from '../../formats';
+import {
+  planCodeEdit,
+  planContainerEdit,
+  planTableEdit,
+  tableContext,
+  visualInsert,
+} from '../../formats';
 import type { StructuralAction } from '../../formats';
 import type { CommandError } from '../../application';
 import type { Result, TextChange } from '../../core';
@@ -70,7 +76,19 @@ class VisualEditor implements EditorInstance {
           }
           return true;
         }
-        if (this.composition.error && ['Enter', 'Backspace', 'Delete', 'Tab'].includes(event.key))
+        if (
+          this.composition.error &&
+          [
+            'Enter',
+            'Backspace',
+            'Delete',
+            'Tab',
+            'ArrowLeft',
+            'ArrowRight',
+            'ArrowUp',
+            'ArrowDown',
+          ].includes(event.key)
+        )
           return true;
         if (
           event.key === 'Enter' &&
@@ -81,12 +99,34 @@ class VisualEditor implements EditorInstance {
           !event.altKey
         ) {
           const selection = this.view.state.selection;
+          if (this.tableNavigation(false)) return true;
           if (this.codeSelection(selection.from, selection.to))
             this.replace(selection.from, selection.to, '\n');
           else this.paragraph({ kind: event.shiftKey ? 'hard-break' : 'split-block' }, '\n');
           return true;
         }
         const selection = this.view.state.selection;
+        if (
+          !this.composition.active &&
+          !event.isComposing &&
+          ['Backspace', 'Delete'].includes(event.key) &&
+          selection instanceof NodeSelection &&
+          selection.node.type.name === 'rule'
+        ) {
+          const at = toSource(this.projection, selection.from);
+          const plan = planCodeEdit(
+            this.projection.parsed,
+            { anchor: at, head: at },
+            { kind: 'thematic-break-remove' },
+          );
+          if (plan.ok) {
+            const tx = edit(this.frame, plan.value.body.changes, plan.value.selection, null);
+            const result = tx.ok ? this.host.dispatch(tx.value) : tx;
+            if (result.ok) this.render(result.value);
+            else this.host.reportError(result.error, null);
+          } else this.host.reportError({ ...plan.error, retryable: false }, null);
+          return true;
+        }
         if (
           event.key === 'Tab' &&
           !this.composition.active &&
@@ -95,6 +135,7 @@ class VisualEditor implements EditorInstance {
           !event.metaKey &&
           !event.altKey
         ) {
+          if (this.tableNavigation(event.shiftKey)) return true;
           if (this.codeSelection(selection.from, selection.to))
             this.replace(selection.from, selection.to, '  ');
           else this.paragraph({ kind: event.shiftKey ? 'outdent-list' : 'indent-list' }, null);
@@ -129,6 +170,34 @@ class VisualEditor implements EditorInstance {
         return false;
       },
       handleDOMEvents: {
+        paste: (_view, event) => {
+          event.preventDefault();
+          this.transferText(event.clipboardData);
+          return true;
+        },
+        drop: (_view, event) => {
+          event.preventDefault();
+          this.transferText(event.dataTransfer);
+          return true;
+        },
+        cut: (_view, event) => {
+          const selection = this.view.state.selection;
+          let opaque = false;
+          this.view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
+            if (node.type.name.startsWith('opaque')) opaque = true;
+          });
+          if (!opaque && !this.composition.error) return false;
+          event.preventDefault();
+          this.host.reportError(
+            {
+              code: 'unsupported',
+              message: 'Вырезание защищённой разметки требует исходный режим',
+              retryable: false,
+            },
+            null,
+          );
+          return true;
+        },
         mousedown: (_view, event) => {
           const target =
             event.target instanceof Element
@@ -165,6 +234,7 @@ class VisualEditor implements EditorInstance {
           ) {
             event.preventDefault();
             const selection = this.view.state.selection;
+            if (this.tableNavigation(false)) return true;
             if (this.codeSelection(selection.from, selection.to))
               this.replace(selection.from, selection.to, '\n');
             else
@@ -241,7 +311,6 @@ class VisualEditor implements EditorInstance {
       },
       dispatchTransaction: (transaction) => {
         if (this.composition.error) {
-          if (!transaction.docChanged) this.view.updateState(this.view.state.apply(transaction));
           return;
         }
         if (this.composition.active) {
@@ -284,25 +353,23 @@ class VisualEditor implements EditorInstance {
   private transferText(data: DataTransfer | null): void {
     if (!this.frame.editable || this.composition.active || this.composition.error) return;
     if (data?.files.length) {
-      this.host.reportError(
-        {
-          code: 'unsupported',
-          message: 'Вставка файлов/изображений подключается на этапе P6.3',
-          retryable: false,
-        },
-        null,
-      );
+      const error: CommandError = {
+        code: 'unsupported',
+        message: 'Вставка файлов/изображений подключается на этапе P6.3',
+        retryable: false,
+      };
+      this.composition.error = error;
+      this.host.reportError(error, Array.from(data.files, (file) => file.name).join('\n'));
       return;
     }
     if (!data?.types.includes('text/plain')) {
-      this.host.reportError(
-        {
-          code: 'unsupported',
-          message: 'HTML не вставляется без безопасного текстового представления',
-          retryable: false,
-        },
-        null,
-      );
+      const error: CommandError = {
+        code: 'unsupported',
+        message: 'HTML не вставляется без безопасного текстового представления',
+        retryable: false,
+      };
+      this.composition.error = error;
+      this.host.reportError(error, data?.getData('text/html') ?? '');
       return;
     }
     const text = data.getData('text/plain');
@@ -315,8 +382,54 @@ class VisualEditor implements EditorInstance {
       (span) => span.context === 'code' && span.pmFrom <= from && span.pmTo >= to,
     );
   }
+  private tableNavigation(backwards: boolean): boolean {
+    const selection = this.view.state.selection;
+    if (selection.$from.parent.type.name !== 'table_cell') return false;
+    if (!this.frame.editable || this.composition.active || this.composition.error) return true;
+    const cells: number[] = [];
+    let tableStart = 0;
+    for (let depth = selection.$from.depth; depth > 0; depth--)
+      if (selection.$from.node(depth).type.name === 'table')
+        tableStart = selection.$from.before(depth);
+    const table = this.view.state.doc.nodeAt(tableStart)!;
+    table.descendants((node, pos) => {
+      if (node.type.name === 'table_cell') cells.push(tableStart + pos + 2);
+    });
+    const current = cells.indexOf(selection.$from.start());
+    const next = cells[current + (backwards ? -1 : 1)];
+    if (next !== undefined) {
+      this.view.dispatch(
+        this.view.state.tr.setSelection(TextSelection.create(this.view.state.doc, next)),
+      );
+    } else if (backwards) {
+      if (tableStart > 0)
+        this.view.dispatch(
+          this.view.state.tr.setSelection(
+            TextSelection.near(this.view.state.doc.resolve(tableStart), -1),
+          ),
+        );
+    } else {
+      const source = {
+        anchor: toSource(this.projection, selection.from),
+        head: toSource(this.projection, selection.from),
+      };
+      const plan = planTableEdit(this.projection.parsed, source, {
+        kind: 'table-add-row',
+        firstCell: true,
+      });
+      const tx = plan.ok
+        ? edit(this.frame, plan.value.body.changes, plan.value.selection, null)
+        : { ok: false as const, error: { ...plan.error, retryable: false } };
+      const result = tx.ok ? this.host.dispatch(tx.value) : tx;
+      if (result.ok) this.render(result.value);
+      else this.host.reportError(result.error, null);
+    }
+    return true;
+  }
   private insertText(from: number, to: number, text: string): void {
-    if (/[\r\n]/.test(text) && !this.codeSelection(from, to))
+    if (this.view.state.doc.resolve(from).parent.type.name === 'table_cell')
+      this.replace(from, to, text);
+    else if (/[\r\n]/.test(text) && !this.codeSelection(from, to))
       this.paragraph({ kind: 'insert-text', text }, text, from, to);
     else this.replace(from, to, text);
   }
@@ -348,7 +461,51 @@ class VisualEditor implements EditorInstance {
     from: number,
     to: number,
     inserted: string,
-  ): Result<TextChange, CommandError> {
+  ): Result<
+    TextChange & { readonly selection?: { readonly anchor: number; readonly head: number } },
+    CommandError
+  > {
+    const selection = {
+      anchor: toSource(projection, from, 1),
+      head: toSource(projection, to, from === to ? 1 : -1),
+    };
+    if (
+      projection.spans.some(
+        (span) => span.context === 'code' && span.pmFrom <= from && span.pmTo >= to,
+      )
+    ) {
+      const plan = planCodeEdit(projection.parsed, selection, {
+        kind: 'replace-text',
+        insert: inserted,
+      });
+      if (!plan.ok) return { ok: false, error: { ...plan.error, retryable: false } };
+      return {
+        ok: true,
+        value: {
+          ...(plan.value.body.changes[0] ?? {
+            from: selection.anchor,
+            to: selection.head,
+            insert: inserted,
+          }),
+          selection: plan.value.selection,
+        },
+      };
+    }
+    if (tableContext(projection.parsed, selection)) {
+      const plan = planTableEdit(projection.parsed, selection, {
+        kind: 'replace-text',
+        insert: inserted,
+      });
+      if (!plan.ok) return { ok: false, error: { ...plan.error, retryable: false } };
+      return {
+        ok: true,
+        value: plan.value.body.changes[0] ?? {
+          from: selection.anchor,
+          to: selection.head,
+          insert: inserted,
+        },
+      };
+    }
     const span = projection.spans.find(
       (item) =>
         item.editable &&
@@ -382,7 +539,7 @@ class VisualEditor implements EditorInstance {
       ? edit(
           this.frame,
           [change.value],
-          {
+          change.value.selection ?? {
             anchor: change.value.from + change.value.insert.length,
             head: change.value.from + change.value.insert.length,
           },
@@ -415,7 +572,7 @@ class VisualEditor implements EditorInstance {
       ? edit(
           frame,
           [change.value],
-          {
+          change.value.selection ?? {
             anchor: change.value.from + change.value.insert.length,
             head: change.value.from + change.value.insert.length,
           },

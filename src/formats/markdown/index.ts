@@ -13,3 +13,5 @@ export type { Nodes, Root } from 'mdast';
 export * from './basic-formatting';
 export * from './paragraph-editing';
 export * from './container-editing';
+export * from './table-editing';
+export * from './code-editing';

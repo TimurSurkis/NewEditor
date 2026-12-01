@@ -1,7 +1,11 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App, WorkspaceEditor } from '../../../ui';
-import { createDocumentApplication, createWorkspaceApplication } from '../../../application';
+import {
+  createDocumentApplication,
+  createDocumentAssets,
+  createWorkspaceApplication,
+} from '../../../application';
 import { createMemoryStorage } from '../../memory';
 import { createRendererStorage } from './local-storage';
 
@@ -30,6 +34,11 @@ const workspace = createWorkspaceApplication(
   },
   storage.events ?? undefined,
 );
+if (storage.assets)
+  editor.setAssets(
+    createDocumentAssets(documents, storage.assets),
+    async (id) => (await workspace.save(id))?.kind === 'saved',
+  );
 editor.setLinkOpener(async (id, url) => {
   const document = documents.getSnapshot(id)?.edit.document;
   if (!document) return;

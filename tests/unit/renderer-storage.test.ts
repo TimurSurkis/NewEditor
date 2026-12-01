@@ -7,6 +7,11 @@ it('renderer передаёт load/save/operation/clear через фиксир�
   const ref = { storageId: 'local', resourceId: 'resource' },
     key = { documentId: 'document', sessionId: 'session' };
   const api: DesktopApi = {
+    addAsset: vi.fn(async () => ({ ok: true as const, value: { relativeUrl: 'image.png' } })),
+    resolveAsset: vi.fn(async () => ({
+      ok: true as const,
+      value: { fileName: 'image.png', mimeType: 'image/png', base64: 'AA==' },
+    })),
     async activateLink() {
       return { ok: true, value: null };
     },
@@ -58,6 +63,11 @@ it('renderer передаёт load/save/operation/clear через фиксир�
     },
   };
   const storage = createRendererStorage(api);
+  const asset = { fileName: 'image.png', mimeType: 'image/png', base64: 'AA==' };
+  await storage.assets!.add(ref, asset, null);
+  expect(api.addAsset).toHaveBeenCalledWith({ owner: ref, payload: asset });
+  expect(await storage.assets!.resolve(ref, 'image.png', null)).toEqual({ ok: true, value: asset });
+  expect(api.resolveAsset).toHaveBeenCalledWith({ owner: ref, relativeUrl: 'image.png' });
   const listener = vi.fn(),
     onError = vi.fn();
   const stop = storage.events!.watch(ref, listener, onError);

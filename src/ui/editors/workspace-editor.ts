@@ -1,5 +1,10 @@
-import { findTextMatches, replacementChanges } from '../../application';
-import type { CommandError, DocumentApplication, TextMatch } from '../../application';
+import { findTextMatches, MAX_ASSET_BYTES, replacementChanges } from '../../application';
+import type {
+  CommandError,
+  DocumentApplication,
+  DocumentAssets,
+  TextMatch,
+} from '../../application';
 import type { FileMetadata, Result, SourceSelection } from '../../core';
 import {
   markdownStyleState,
@@ -143,6 +148,112 @@ interface Entry {
 }
 
 export class WorkspaceEditor {
+  private assets: DocumentAssets | null = null;
+  private saveNewImageOwner: ((id: string) => Promise<boolean>) | null = null;
+  private readonly imports = new Set<string>();
+
+  setAssets(assets: DocumentAssets, saveNewOwner: (id: string) => Promise<boolean>): void {
+    this.assets = assets;
+    this.saveNewImageOwner = saveNewOwner;
+  }
+
+  private async importImage(entry: Entry, files: FileList, selection: SourceSelection | null) {
+    const assets = this.assets;
+    const id = entry.id;
+    if (!assets || this.imports.has(id)) return;
+    const file = files.item(0);
+    if (files.length !== 1 || !file || file.size === 0 || file.size > MAX_ASSET_BYTES) {
+      this.report(id, 'Вставьте одно изображение размером до 20 МиБ');
+      return;
+    }
+    if (!selection) {
+      this.report(id, 'Не удалось определить место вставки изображения');
+      return;
+    }
+    if (this.active !== id || entry.view.busy || this.locked.has(id)) return;
+    const generation = this.generation;
+    const initial = this.frame(entry);
+    const original = initial.state.document;
+    const sameContext = () => {
+      const current = this.app.getSnapshot(id)?.edit.document;
+      return this.entries.get(id) === entry &&
+        generation === this.generation &&
+        this.active === id &&
+        !this.locked.has(id) &&
+        !entry.view.busy &&
+        !entry.view.composing &&
+        entry.view.pending === null &&
+        entry.view.selection.anchor === initial.selection.anchor &&
+        entry.view.selection.head === initial.selection.head &&
+        current?.sourceRevision === original.sourceRevision
+        ? current
+        : null;
+    };
+    const stale = () => this.report(id, 'Место вставки изменилось; повторите вставку изображения');
+    const action = (url: string): LinkAction => ({
+      kind: 'set-image',
+      url,
+      alt: 'Изображение',
+    });
+    this.imports.add(id);
+    try {
+      if (!(await this.flush(id)).ok) return;
+      if (!sameContext()) return stale();
+      const parsed = this.parse(entry);
+      if (markdownLinkContext(parsed, selection, true)) {
+        this.report(id, 'Выберите место вне уже существующего изображения');
+        return;
+      }
+      const preflight = planLinkEdit(parsed, selection, action('image.png'));
+      if (!preflight.ok) {
+        this.report(id, preflight.error.message);
+        return;
+      }
+      const reader = new FileReader();
+      const data = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+      if (!sameContext()) return stale();
+      if (!original.location && !(await this.saveNewImageOwner?.(id))) {
+        this.report(id, 'Изображение не вставлено: сначала сохраните Markdown-файл');
+        return;
+      }
+      const owner = sameContext()?.location;
+      const ownerKey = JSON.stringify(owner);
+      if (!owner || (original.location && JSON.stringify(original.location) !== ownerKey))
+        return stale();
+      const added = await assets.add(id, owner, {
+        fileName: file.name.slice(0, 512),
+        mimeType: file.type,
+        base64: data.slice(data.indexOf(',') + 1),
+      });
+      if (JSON.stringify(sameContext()?.location) !== ownerKey) return stale();
+      if (!added.ok) {
+        this.report(id, added.error.message);
+        return;
+      }
+      const plan = planLinkEdit(parsed, selection, action(added.value.relativeUrl));
+      if (!plan.ok) {
+        this.report(id, plan.error.message);
+        return;
+      }
+      const tx = edit(this.frame(entry), plan.value.body.changes, plan.value.selection);
+      const result = tx.ok ? this.command(entry, () => this.app.apply(id, tx.value)) : tx;
+      if (!result.ok) {
+        this.report(id, result.error.message);
+        return;
+      }
+      entry.instance?.render(result.value);
+      entry.instance?.focus();
+    } catch {
+      this.report(id, 'Не удалось импортировать изображение');
+    } finally {
+      this.imports.delete(id);
+    }
+  }
+
   private linkOpener: ((id: string, url: string) => Promise<void>) | null = null;
   setLinkOpener(opener: (id: string, url: string) => Promise<void>): void {
     this.linkOpener = opener;
@@ -478,7 +589,14 @@ export class WorkspaceEditor {
     }
   }
   private host(entry: Entry): EditorHost {
+    const assets = this.assets;
     return {
+      ...(assets && entry.view.markdown
+        ? {
+            importImage: (files, selection) => void this.importImage(entry, files, selection),
+            resolveImage: (owner, url) => assets.resolve(entry.id, owner, url),
+          }
+        : {}),
       dispatch: (tx) => this.command(entry, () => this.app.apply(entry.id, tx)),
       undo: () => this.command(entry, () => this.app.undo(entry.id)),
       redo: () => this.command(entry, () => this.app.redo(entry.id)),
@@ -535,11 +653,13 @@ export class WorkspaceEditor {
   }
   private setMode(entry: Entry, mode: EditorMode): void {
     if (entry.view.mode === mode || !entry.view.markdown) return;
+    this.generation++;
     if (mode === 'visual') this.parse(entry); // Подготовка до уничтожения старого движка.
     const element = entry.element;
     const restored = entry.inactive?.mode === mode ? entry.inactive : null;
     entry.inactive = null;
     if (entry.container && entry.instance) {
+      entry.instance.setVisible?.(false);
       this.showContainer(entry.container, false);
       entry.inactive = {
         mode: entry.view.mode,
@@ -556,6 +676,7 @@ export class WorkspaceEditor {
         entry.container = restored.container;
         entry.instance = restored.instance;
         entry.instance.render(this.frame(entry));
+        entry.instance.setVisible?.(true);
       } else if (element) {
         entry.container = this.modeContainer(element, mode);
         entry.instance = (mode === 'visual' ? this.visualFactory : this.factory).mount(

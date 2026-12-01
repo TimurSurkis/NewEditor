@@ -93,6 +93,7 @@ export interface DraftStore {
   list(): Promise<Result<readonly DraftRecord[], PortError>>;
   removeThrough(key: DraftKey, stateRevision: Revision): Promise<Result<void, PortError>>;
 }
+export const MAX_ASSET_BYTES = 20 * 1024 * 1024;
 export interface AssetPayload {
   readonly fileName: string;
   readonly mimeType: string;

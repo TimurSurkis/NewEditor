@@ -1,4 +1,5 @@
 export type * from './storage';
+export { MAX_ASSET_BYTES } from './storage';
 
 export interface PortError {
   readonly code:

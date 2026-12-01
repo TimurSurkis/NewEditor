@@ -114,3 +114,20 @@ it('пустой документ: ссылка/image создаются, оди
   expect(run('', '', { kind: 'set-image', alt: 'Alt', url: 'img.png' })).toBe('![Alt](img.png)');
   expect(run('![Alt](img.png)', 'Alt', { kind: 'remove-image' })).toBe('');
 });
+
+it('план вставки image допускает пробел после текста, запрещает выход из дерева документа', () => {
+  const source = 'До \r\n\r\nПосле';
+  const selection = { anchor: 3, head: 3 };
+  const plan = value(
+    planLinkEdit(parseMarkdown(source), selection, {
+      kind: 'set-image',
+      alt: 'Картинка',
+      url: 'assets/image.png',
+    }),
+  );
+  expect(plan.body.changes).toEqual([{ from: 3, to: 3, insert: '![Картинка](assets/image.png)' }]);
+  for (const url of ['../image.png', '..%5cimage.png', '#fragment', 'assets%2fimage.png'])
+    expect(planLinkEdit(parseMarkdown(source), selection, { kind: 'set-image', url }).ok).toBe(
+      false,
+    );
+});

@@ -1,7 +1,7 @@
 # Markdown P6: решения, разрыв с прототипом и проверки
 
 Начало: 2026-11-26.
-Статус: **P6.1 и P6.2 завершены на Linux x64; файловые режимы/панель, структуры, ссылки/изображения, mixed inline и incremental/worker-подготовка проверены. MG-10 прошёл в трёх последовательных изолированных packaged-прогонах: холодный visual 1 МиБ 1126–1134 мс при бюджете 2000 мс. P6.3–P6.5 не реализованы**.
+Статус: **P6.1–P6.3 завершены на Linux x64; файловые режимы, форматирование, импорт и безопасный предпросмотр изображений проверены. Остались перенос при Save As (P6.4) и итоговая сквозная приёмка (P6.5)**.
 Основания: [полная спецификация v1](../specifications/spec-markdown-v1.md), [контракт/P3](../specifications/spec-markdown-editing.md), [результаты P3](track-markdown-prototype.md), [файловый путь P5](track-desktop-ui.md), [план](plan-desktop-v1.md).
 
 ## 1. Результат P6.1
@@ -16,17 +16,17 @@
 
 ## 2. Что действительно есть в коде и что предстоит
 
-| Область | Фактическая реализация P6.2 | Остающаяся работа |
+| Область | Фактическая реализация | Остающаяся работа |
 | --- | --- | --- |
 | Source и сессии | [WorkspaceEditor](../../src/ui/editors/workspace-editor.ts): файловые source/visual, mode/ленивый parse-кеш по SessionId, общий flush/search/undo/save; второй движок удерживается в inert-контейнере без перестройки layout; source-ввод не запускает полный parse; диалоги захватывают owner/revision/selection/generation и отклоняют stale/ABA submit | P6.5: восстановление прокрутки/полная сквозная приёмка и итоговый повтор MG-10 |
 | Parse/команды | [basic-formatting.ts](../../src/formats/markdown/basic-formatting.ts): heading/paragraph/inline; [paragraph-editing.ts](../../src/formats/markdown/paragraph-editing.ts): абзацные действия и multi-paragraph plain-text диапазон; [container-editing.ts](../../src/formats/markdown/container-editing.ts): quote/list/task, indent/outdent, split/join; [table-editing.ts](../../src/formats/markdown/table-editing.ts): создание/структура/alignment/текст ячейки; [link-editing.ts](../../src/formats/markdown/link-editing.ts): link/image/label/alt/URL/title, reference-conversion и проверка URL; [inline-editing.ts](../../src/formats/markdown/inline-editing.ts): mixed/частичные inline-стили; [incremental.ts](../../src/formats/markdown/incremental.ts): доказанная локальная правка text-листа | Неоднозначные диапазоны отклоняются в source, а не переписываются; P6.5: итоговая регрессия |
-| Visual projection | [visual-projection.ts](../../src/ui/editors/visual-projection.ts): абзацы/heading/списки/таблицы с alignment/fenced и доказанный indented code, rule-атомы, пустые list/task/quote/абзацные и table-cell диапазоны, консервативные opaque, инертные link-marks со стабильным ключом и placeholder images; [incrementalProjection](../../src/ui/editors/visual-projection.ts) заменяет только изменённый текст и сдвигает source-координаты | P6.3: owner-bound raster preview/AssetStore |
+| Visual projection | [visual-projection.ts](../../src/ui/editors/visual-projection.ts): абзацы/heading/списки/таблицы с alignment, code/rule, пустые редактируемые диапазоны и opaque, инертные link-marks; `incrementalProjection` ограничивает замену текста. [ImagePreviews](../../src/ui/editors/image-previews.ts) загружает проверенные растровые изображения видимой области | P6.5: итоговая регрессия |
 | Visual input | [visual-editor.ts](../../src/ui/editors/visual-editor.ts): текст/IME/checkbox, общая история, plain-text paste/drop до HTML-разбора; Enter/Backspace/Delete в paragraph/list/quote, Tab/Shift+Tab списка, Enter/Tab/Shift+Tab таблицы, буквальные Enter/Tab кода и удаление rule; multi-paragraph замена и явный select-all/cut известных блоков одной транзакцией; отклонённый payload не заменяется новым вводом/IME, cut через opaque защищён | P6.2: неоднозначные вложенные/контейнерные диапазоны остаются source; P6.5: полная совместимость системного clipboard/IME |
 | Контроллер стенда | [prototype-controller.ts](../../src/ui/editors/prototype-controller.ts): memory-сессия, полный parse каждой новой ревизии в frame, даже source | Не переносить эту лишнюю работу в P5 source. P6.2: файловый workspace использует worker/incremental; стенд не является приёмкой MG-10 |
-| Навигация/ресурсы | [link-editing.ts](../../src/formats/markdown/link-editing.ts) и [workspace-editor.ts](../../src/ui/editors/workspace-editor.ts): «Ссылка…», «Изображение…», «Снять ссылку», Ctrl/Cmd+K, fragment→heading; именованный `link:activate` в main подтверждает http/https, открывает относительный файл только через системный выбор; images остаются метками без href/src/загрузки | P6.3/P6.4: запись/resolver/AssetStore и Save As с отдельной спецификацией до кода |
+| Навигация/ресурсы | [link-editing.ts](../../src/formats/markdown/link-editing.ts) и [workspace-editor.ts](../../src/ui/editors/workspace-editor.ts): link/image, Ctrl/Cmd+K, fragment→heading и `link:activate`. [Локальный AssetStore](../../src/platform/desktop/main/persistence/local-assets.ts) импортирует и разрешает растровые вложения по выданному owner | P6.4: перенос вложений при Save As с отдельной спецификацией |
 | Файловая сохранность | P5-путь использован без второй записи: visual save/reopen с CRLF/BOM, две вкладки, dirty-конфликт/Save As и ожидание CDP-IME проверены GUI; новые link/inline/многоабзацные сценарии сохраняют точный source и общую undo | P6.5: полный набор Markdown/кодировок/сбоев и итоговая MG-матрица |
 
-Таблица описывает реализацию P6.2; она не означает завершения всего P6 или всей MG-матрицы. Итог изолированной приёмки P6.2 — в разделе 13.
+Изолированная приёмка P6.2 — в разделе 13, результаты импорта/предпросмотра — в разделе 14. Итоговая проверка всей MG-матрицы остаётся P6.5.
 
 ## 3. Проверка решений и fixtures
 
@@ -51,7 +51,7 @@
 3. **P6.4:** до кода уточнить перенос относительных assets/reference-изображений при Save As, конфликты/отказ копирования и взаимодействие со снимком save. Это отдельный сценарий, не бесплатное следствие сменяемого хранилища.
 4. **P6.5:** сквозная MD-приёмка/все прежние регрессии, итог MG-01–MG-10/бюджетов, точные нетронутые фрагменты и байты после повторного открытия. Не считать P3-benchmark оптимизацией и не закрывать P6 с секундной задержкой ввода на 1 МиБ.
 
-Текущие ограничения остаются явными: Windows/macOS, системный IME/clipboard и интерактивные диалоги — P8; UI истории/авточерновиков/восстановления — P7. P6.2 завершён на Linux после трёх успешных изолированных MG-10; AssetStore/preview изображений — P6.3. Завершены **32 из 45 задач плана**. По актуальному указанию пользователя коммиты — только по его явной команде; push также не выполняется самостоятельно.
+Выполнены **33 из 45 задач плана**. Системный paste PNG проверен в Linux X11, системные IME, clipboard других ОС и платформенная приёмка — P8. UI истории/авточерновиков/восстановления — P7. По актуальному указанию пользователя коммиты — только по его явной команде; push также не выполняется самостоятельно.
 
 ## 5. Первый инкремент P6.2: контракт до кода
 
@@ -186,3 +186,15 @@ Visual преобразует клавиши/clipboard в этот planner до 
 Вместе с полными unit/native/dev/packaged-проверками раздела 12 это закрывает **P6.2 на Linux x64, 32/45 задач**. На этом шаге повторялся только MG-10; полные регрессии не запускались заново, поскольку меняется лишь документация. Итоговое повторение всей MG-матрицы — P6.5, измерения других ОС и системный IME — P8. Следующий шаг — спецификация импорта/жизненного цикла assets и реализация P6.3. Коммитов и push нет.
 
 Проверка обновлённой документации: Prettier, 258 локальных ссылок по Markdown AST, 45 уникальных задач/32 завершённых и `git diff --check` прошли. Исторические результаты предыдущих инкрементов сохранены, актуальные статусы/матрица/навигация согласованы.
+
+## 14. Импорт и предпросмотр изображений P6.3 — 2026-12-01
+
+[Профильная спецификация](../specifications/spec-markdown-v1.md#64-импорт-и-жизненный-цикл-изображений-p63) определяет байтовую вставку, первый save, имена, ownership, лимиты и правила отказа. Новый Markdown сначала предлагает сохранить текущий текст; после этого ссылка вставляется одной несохранённой undo-транзакцией. Отмена первого save, отказ файловой операции и устаревший результат не вставляют ссылку. Публикация атомарна по имени, временный файл удаляется при отказе. Опубликованный файл сохраняется при undo/отказе дальнейшего сохранения, чтобы не сломать другие ссылки или версии.
+
+- **MG-07:** локальный `AssetStore` за точными `asset:add`/`asset:resolve` проверяет выданный owner, канонические границы, замену пути, MIME по структурному заголовку и размер. Native-тесты покрывают чужой/отозванный owner, абсолютные/UNC/drive URL, traversal с обоими разделителями, кодирование и однократное декодирование, symlink, SVG/HTML, превышение лимитов байтов/пикселей, несовпадение MIME и rollback временного файла. GUI проверяет декодирование PNG/JPEG/GIF/WebP, reference, отсутствующий/повреждённый файл, отзыв Blob URL, сохранение preview при соседней правке, запоздалый результат прежнего owner после Save As. В `mg-07-network.json` нет запросов к внешнему изображению. CSP проверена на `img-src 'self' blob:`.
+- **Часть MG-08:** GUI проверяет paste PNG, отмену и успешный первый save, точные импортированные байты, относительный URL и папку с Unicode-именем, общий undo/redo, save/close/reopen. Paste отдельно прошёл через реальный буфер и `Ctrl+V` в изолированном X11/Xephyr с `NEWEDITOR_SYSTEM_CLIPBOARD=1`. Visual drop получил реальный файл через Chromium/CDP и использовал позицию указателя. При недоступной папке Markdown и занятый путь не изменились.
+- **Регрессия:** `npm run check` — **433 unit в 27 файлах**; Electron native — **170 passed**; Linux `dist:dir` и полный GUI — по **98 passed / 1 skipped** в dev и packaged (изолированный MG-10 пропущен в полном наборе). Отдельный packaged MG-10 прошёл: на 1 МиБ холодный visual **1188,1 мс**, source p95 48,5 мс, visual p95 98,3 мс, самая длинная задача измеряемого ввода 66 мс, повторное переключение 149,3 мс. Сохранение и undo подтверждены на всех четырёх наборах.
+
+Логи: `/tmp/opencode/neweditor-p63-{check,native,dist,full-dev,full-packaged,system-clipboard,benchmark}.log`. JSON-отчёт отдельного packaged-прогона — `/tmp/opencode/neweditor-p63-mg-07-08.json`, извлечённые сетевые журналы — `/tmp/opencode/neweditor-p63-mg-{05,07}-network.json`. Проверены форматирование, 265 локальных ссылок, новые якоря, 45 уникальных задач и `git diff --check`.
+
+**P6.3 завершён на Linux x64, 33/45 задач.** Реализация Linux закрепляет каталог открытым дескриптором; переносимый путь на Windows/macOS повторно проверяет каноническое имя и идентичность каталога, но нативная проверка этих ОС остаётся P8. На файловой системе без поддержки жёстких ссылок импорт сообщает ошибку публикации. Перенос/ошибки копирования при последующем Save As остаются P6.4, итоговая матрица — P6.5. Коммит и push не выполнялись.

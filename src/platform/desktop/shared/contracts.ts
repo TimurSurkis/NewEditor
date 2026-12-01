@@ -1,5 +1,6 @@
 import type { Result, StorageRef } from '../../../core';
 import type {
+  AssetPayload,
   DraftKey,
   LoadedDocument,
   OperationStatus,
@@ -24,6 +25,12 @@ export interface StorageHealth {
 }
 
 export interface DesktopApi {
+  addAsset(
+    input: DesktopIpcMap['asset:add']['request'],
+  ): Promise<DesktopIpcMap['asset:add']['response']>;
+  resolveAsset(
+    input: DesktopIpcMap['asset:resolve']['request'],
+  ): Promise<DesktopIpcMap['asset:resolve']['response']>;
   activateLink(input: {
     readonly owner: StorageRef | null;
     readonly url: string;
@@ -52,6 +59,14 @@ export type ResourceNotification = { readonly subscriptionId: string } & (
 );
 
 export interface DesktopIpcMap {
+  'asset:add': {
+    readonly request: { readonly owner: StorageRef; readonly payload: AssetPayload };
+    readonly response: Result<{ readonly relativeUrl: string }, PortError>;
+  };
+  'asset:resolve': {
+    readonly request: { readonly owner: StorageRef; readonly relativeUrl: string };
+    readonly response: Result<AssetPayload, PortError>;
+  };
   'link:activate': {
     readonly request: { readonly owner: StorageRef | null; readonly url: string };
     readonly response: Result<OpenDialogResult | null, PortError>;
@@ -104,6 +119,8 @@ export interface DesktopIpcMap {
 }
 
 export const channels = {
+  addAsset: 'asset:add',
+  resolveAsset: 'asset:resolve',
   activateLink: 'link:activate',
   watchResource: 'resource:watch',
   unwatchResource: 'resource:unwatch',

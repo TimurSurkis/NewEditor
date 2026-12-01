@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +23,7 @@ import { createLocalServices } from '../../src/platform/desktop/main/persistence
 import type { LocalOptions } from '../../src/platform/desktop/main/persistence/local-services';
 import { createFileReader } from '../../src/platform/desktop/main/persistence/file-reader';
 import { createFileWriter } from '../../src/platform/desktop/main/persistence/file-writer';
+import { addLocalAsset } from '../../src/platform/desktop/main/persistence/local-assets';
 import { value } from '../support/storage-contract';
 import { ManualSignals } from '../helpers/watch-signals';
 import type { ResourceNotification } from '../../src/platform/desktop/shared/contracts';
@@ -56,6 +67,143 @@ test('file IPC: отмена/неверный input не создают ресу
   assert.equal(calls, 0);
   assert.deepEqual(await ipc.pickOpen(null), { ok: true, value: null });
   assert.equal(f.count(), 0);
+});
+
+test('asset IPC: проверенные байты, относительный адрес, уникальная запись и изоляция owner', async (t) => {
+  const f = await fixture(t);
+  const document = join(f.folder, 'Док # %.md');
+  await writeFile(document, 'Текст');
+  const owner = value(await f.client.registerPath(document, 'open'));
+  const ipc = createFileIpc(f.client, async () => null);
+  const foreign = createFileIpc(f.services.createClient({}), async () => null);
+  const base64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=';
+  const payload = { fileName: '../../arbitrary.svg', mimeType: 'image/png', base64 };
+  assert.equal((await foreign.addAsset({ owner, payload })).ok, false);
+  assert.equal((await ipc.addAsset({ owner, payload, path: 'image.png' })).ok, false);
+  assert.equal((await ipc.addAsset({ owner: null, payload })).ok, false);
+  assert.equal(
+    (await ipc.addAsset({ owner, payload: { ...payload, mimeType: 'image/jpeg' } })).ok,
+    false,
+  );
+  assert.equal(
+    (await ipc.addAsset({ owner, payload: { ...payload, base64: base64 + '=' } })).ok,
+    false,
+  );
+  assert.equal(existsSync(document + '.assets'), false);
+
+  const first = value(await ipc.addAsset({ owner, payload }));
+  const second = value(await ipc.addAsset({ owner, payload }));
+  assert.match(first.relativeUrl, /^%D0.*%20%23%20%25\.md\.assets\/image-[0-9a-f-]+\.png$/);
+  assert.notEqual(first.relativeUrl, second.relativeUrl);
+  const files = await readdir(document + '.assets');
+  assert.equal(files.length, 2);
+  assert.ok(files.every((file) => file.endsWith('.png')));
+  const preview = value(
+    await ipc.resolveAsset({ owner, relativeUrl: first.relativeUrl + '#preview' }),
+  );
+  assert.deepEqual(preview, {
+    fileName: first.relativeUrl.split('/').at(-1),
+    mimeType: 'image/png',
+    base64,
+  });
+  assert.equal(await readFile(document, 'utf8'), 'Текст');
+  assert.equal((await foreign.resolveAsset({ owner, relativeUrl: first.relativeUrl })).ok, false);
+  const txt = value(await f.client.registerPath(f.path, 'open'));
+  assert.equal((await ipc.resolveAsset({ owner: txt, relativeUrl: first.relativeUrl })).ok, false);
+  const pending = ipc.resolveAsset({ owner, relativeUrl: first.relativeUrl });
+  ipc.close();
+  assert.equal((await pending).ok, false);
+});
+
+test('asset IPC: resolver ограничен деревом Markdown и проверяет формат и габариты', async (t) => {
+  const f = await fixture(t);
+  const folder = join(f.folder, 'library');
+  await mkdir(folder);
+  const document = join(folder, 'test.md');
+  await writeFile(document, '');
+  const owner = value(await f.client.registerPath(document, 'open'));
+  const ipc = createFileIpc(f.client, async () => null);
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+    'base64',
+  );
+  await writeFile(join(f.folder, 'outside.png'), png);
+  const pictures = join(folder, 'pictures');
+  await mkdir(pictures);
+  await mkdir(join(folder, '%2e%2e'));
+  await writeFile(join(folder, '%2e%2e', 'local.png'), png);
+  await writeFile(join(pictures, 'view #.png'), png);
+  await writeFile(join(pictures, 'svg.png'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  await writeFile(join(pictures, 'html.png'), '<html>image</html>');
+  await writeFile(join(pictures, 'oversize.png'), png);
+  await truncate(join(pictures, 'oversize.png'), 20 * 1024 * 1024 + 1);
+  png.writeUInt32BE(8193, 16);
+  await writeFile(join(pictures, 'wide.png'), png);
+  png.writeUInt32BE(8192, 16);
+  png.writeUInt32BE(8192, 20);
+  await writeFile(join(pictures, 'area.png'), png);
+  if (process.platform !== 'win32') {
+    await symlink(f.folder, join(folder, 'outside-dir'));
+    await symlink(join(f.folder, 'outside.png'), join(folder, 'outside-image.png'));
+    await symlink(pictures, document + '.assets');
+  } else await writeFile(document + '.assets', 'not a directory');
+
+  for (const relativeUrl of [
+    '../outside.png',
+    '..\\outside.png',
+    '%2e%2e/outside.png',
+    '..%5coutside.png',
+    'pictures%2fview%20%23.png',
+    'outside-dir/outside.png',
+    'outside-image.png',
+    'https://remote.test/pixel.png',
+    'file:///image.png',
+    '//remote.test/pixel.png',
+    'C:\\view.png',
+    '/view.png',
+    'pictures/view%20%23.png?query',
+    'pictures/a%00.png',
+    'pictures/svg.png',
+    'pictures/html.png',
+    'pictures/oversize.png',
+    'pictures/wide.png',
+    'pictures/area.png',
+  ]) {
+    assert.equal((await ipc.resolveAsset({ owner, relativeUrl })).ok, false, relativeUrl);
+  }
+  for (const relativeUrl of [
+    'pictures\\view%20%23.png',
+    './pictures/view%20%23.png',
+    '%252e%252e/local.png',
+  ])
+    assert.equal(value(await ipc.resolveAsset({ owner, relativeUrl })).mimeType, 'image/png');
+  const base64 = (await readFile(join(f.folder, 'outside.png'))).toString('base64');
+  assert.equal(
+    (await ipc.addAsset({ owner, payload: { fileName: 'a.png', base64, mimeType: '' } })).ok,
+    false,
+  );
+  assert.ok(
+    (await readdir(pictures)).every((name) => !name.startsWith('image-') && !name.endsWith('.tmp')),
+  );
+});
+
+test('asset rollback: отзыв owner после записи временного файла не публикует и не оставляет его', async (t) => {
+  const f = await fixture(t);
+  const document = join(f.folder, 'test.md');
+  await writeFile(document, 'Без правок');
+  const base64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=';
+  let checks = 0;
+  const result = await addLocalAsset(
+    document,
+    { fileName: 'a.png', base64, mimeType: 'image/png' },
+    () => ++checks < 3,
+  );
+  assert.equal(checks, 3);
+  assert.equal(result.ok, false);
+  assert.deepEqual(await readdir(document + '.assets'), []);
+  assert.equal(await readFile(document, 'utf8'), 'Без правок');
 });
 
 test('link IPC: точные DTO/owner, подтверждение http, фактический выбор локального файла', async (t) => {

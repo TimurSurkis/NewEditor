@@ -39,7 +39,7 @@ export default defineConfig({
             "default-src 'none'",
             `script-src 'self'${dev ? " 'unsafe-inline'" : ''}`,
             "style-src 'self' 'unsafe-inline'",
-            "img-src 'self' data:",
+            "img-src 'self' blob:",
             "font-src 'self'",
             dev ? 'connect-src http://127.0.0.1:5173 ws://127.0.0.1:5173' : "connect-src 'none'",
             "object-src 'none'",

@@ -3,6 +3,7 @@ import type { Mark, Node as PMNode, NodeSpec, TagParseRule } from 'prosemirror-m
 import {
   descendants,
   imageAltRange,
+  localImagePath,
   mapText,
   parseMarkdown,
   sourceRange,
@@ -170,7 +171,7 @@ export const visualSchema = new Schema({
       group: 'inline',
       inline: true,
       atom: true,
-      attrs: { alt: {}, from: {}, to: {} },
+      attrs: { alt: {}, from: {}, to: {}, url: { default: null }, remote: { default: false } },
       toDOM: (node) => [
         'span',
         {
@@ -233,6 +234,14 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     spans: Span[] = [];
   let linkKey = 0;
   const tasks: number[] = [];
+  const definitions = new Map<string, string>();
+  function collectDefinitions(node: Nodes): void {
+    if (node.type === 'definition' && !definitions.has(node.identifier))
+      definitions.set(node.identifier, node.url);
+    if (['root', 'blockquote', 'list', 'listItem'].includes(node.type) && 'children' in node)
+      for (const child of node.children) collectDefinitions(child);
+  }
+  collectDefinitions(parsed.tree);
   const make = (
     name: string,
     attrs: Record<string, unknown> | null = null,
@@ -302,6 +311,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
         ) ?? [opaque(node, position, true)];
       } else if (node.type === 'image' || node.type === 'imageReference') {
         const alt = imageAltRange(text, node) ?? range;
+        const url = node.type === 'image' ? node.url : definitions.get(node.identifier);
         spans.push({
           ...range,
           pmFrom: position,
@@ -311,7 +321,14 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           editable: false,
         });
         created = [
-          make('image', { alt: node.alt ?? '', ...range, altFrom: alt.from, altTo: alt.to }),
+          make('image', {
+            alt: node.alt ?? '',
+            ...range,
+            altFrom: alt.from,
+            altTo: alt.to,
+            url: url && localImagePath(url) ? url : null,
+            remote: !!url && /^https?:\/\//i.test(url),
+          }),
         ];
       } else if (node.type === 'break') {
         spans.push({

@@ -5,6 +5,7 @@ import { descendants, parseMarkdown, sourceRange, visualInsert } from './markdow
 import type { ParsedMarkdown } from './markdown';
 import type { MarkdownCommandError, MarkdownPlan } from './basic-formatting';
 import { mapText } from './source-map';
+import { localImagePath } from './image-path';
 
 export type LinkAction =
   | { readonly kind: 'remove-link' | 'remove-image' }
@@ -146,11 +147,20 @@ export function planLinkEdit(
   const removing = action.kind === 'remove-link' || action.kind === 'remove-image';
   if (removing && !context) return fail();
   const range = context ? sourceRange(context.node) : { from, to };
+  const trailingImageSpace = (end: number) =>
+    action.kind === 'set-image' &&
+    !context &&
+    from === to &&
+    end < from &&
+    /^[ \t]+$/.test(parsed.text.slice(end, from));
+  const covers = (n: Nodes) => {
+    const position = sourceRange(n);
+    return (
+      position.from <= range.from && (position.to >= range.to || trailingImageSpace(position.to))
+    );
+  };
   const block = all.find(
-    (n) =>
-      ['paragraph', 'heading', 'tableCell'].includes(n.type) &&
-      sourceRange(n).from <= range.from &&
-      sourceRange(n).to >= range.to,
+    (n) => ['paragraph', 'heading', 'tableCell'].includes(n.type) && covers(n),
   );
   if ((!block && !empty) || (block && descendants(block).some((n) => n.type === 'html')))
     return fail();
@@ -200,8 +210,11 @@ export function planLinkEdit(
     const url = request.url ?? context?.url ?? '';
     const title = request.title ?? context?.title ?? '';
     const destinationChanged = !context || url !== context.url || title !== context.title;
-    if (destinationChanged && !classifyMarkdownUrl(url))
-      return fail('Недопустимый адрес ссылки/изображения');
+    if (destinationChanged) {
+      const target = classifyMarkdownUrl(url);
+      if (!target || (image && target.kind !== 'external' && !localImagePath(url)))
+        return fail('Недопустимый адрес ссылки/изображения');
+    }
     if (/[\r\n]/.test(title) || /\p{Cc}/u.test(title))
       return fail('Заголовок не должен содержать управляющие символы');
     if (
@@ -257,20 +270,18 @@ export function planLinkEdit(
       insert = '![' + visualInsert(parsed.text, request.alt, 'text') + raw.slice(altEnd - 1);
     } else {
       if (!context) {
-        const leaf = all.find(
-          (n) => n.type === 'text' && sourceRange(n).from <= from && sourceRange(n).to >= to,
-        );
+        const leaf = all.find((n) => n.type === 'text' && covers(n));
+        const leafRange = leaf ? sourceRange(leaf) : null;
+        const boundaries =
+          leafRange && !trailingImageSpace(leafRange.to)
+            ? mapText(parsed.text.slice(leafRange.from, leafRange.to), true).boundaries
+            : null;
         if (
           !empty &&
-          (!leaf ||
-            !mapText(
-              parsed.text.slice(sourceRange(leaf).from, sourceRange(leaf).to),
-              true,
-            ).boundaries.includes(from - sourceRange(leaf).from) ||
-            !mapText(
-              parsed.text.slice(sourceRange(leaf).from, sourceRange(leaf).to),
-              true,
-            ).boundaries.includes(to - sourceRange(leaf).from) ||
+          (!leafRange ||
+            (boundaries &&
+              (!boundaries.includes(from - leafRange.from) ||
+                !boundaries.includes(to - leafRange.from))) ||
             all.some(
               (n) =>
                 ['link', 'linkReference'].includes(n.type) &&
@@ -298,11 +309,7 @@ export function planLinkEdit(
   const next = parseMarkdown(
     parsed.text.slice(0, range.from) + insert + parsed.text.slice(range.to),
   );
-  const top = empty
-    ? 0
-    : parsed.tree.children.findIndex(
-        (n) => sourceRange(n).from <= range.from && sourceRange(n).to >= range.to,
-      );
+  const top = empty ? 0 : parsed.tree.children.findIndex(covers);
   const removesBlock =
     action.kind === 'remove-image' &&
     block?.type === 'paragraph' &&

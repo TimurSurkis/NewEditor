@@ -13,7 +13,12 @@ const unsupported = () => ({
 export function createRendererStorage(api: DesktopApi): StorageServices {
   return {
     id: 'local',
-    assets: null,
+    assets: {
+      add: (owner, payload, access) =>
+        access === null ? api.addAsset({ owner, payload }) : Promise.resolve(unsupported()),
+      resolve: (owner, relativeUrl, access) =>
+        access === null ? api.resolveAsset({ owner, relativeUrl }) : Promise.resolve(unsupported()),
+    },
     events: { watch: (ref, listener, onError) => api.watchResource(ref, listener, onError) },
     access: null,
     documents: {

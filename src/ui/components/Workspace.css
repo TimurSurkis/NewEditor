@@ -139,6 +139,12 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.ProseMirror [data-image-alt] img {
+  max-inline-size: min(100%, 28rem);
+  max-block-size: 18rem;
+  vertical-align: middle;
+}
+
 .ProseMirror [data-markdown-link] {
   color: #285db2;
   text-decoration: underline;

@@ -7,7 +7,13 @@ import type {
   SaveDialogRequest,
   SaveDialogResult,
 } from '../../../application';
-import type { LoadedDocument, OperationStatus, PortError, SaveResult } from '../../../ports';
+import type {
+  AssetPayload,
+  LoadedDocument,
+  OperationStatus,
+  PortError,
+  SaveResult,
+} from '../../../ports';
 import type { LocalClient } from './persistence/local-services';
 import { fields, nonempty, parseSaveRequest } from './persistence/save-data';
 import { draftRevision, parseDraftKey } from './persistence/draft-data';
@@ -84,6 +90,39 @@ export function createFileIpc(
   };
   let activating = false;
   return {
+    async addAsset(input: unknown): Promise<Result<{ readonly relativeUrl: string }, PortError>> {
+      if (!active) return denied();
+      try {
+        const data = fields(input, ['owner', 'payload']);
+        const payload = fields(data['payload'], ['fileName', 'mimeType', 'base64']);
+        if (
+          typeof payload['fileName'] !== 'string' ||
+          typeof payload['mimeType'] !== 'string' ||
+          typeof payload['base64'] !== 'string'
+        )
+          throw new Error('payload');
+        return client.assets.add(
+          ref(data['owner']),
+          {
+            fileName: payload['fileName'],
+            mimeType: payload['mimeType'],
+            base64: payload['base64'],
+          },
+          null,
+        );
+      } catch {
+        return localFailure('invalid-input', 'Некорректный запрос импорта изображения');
+      }
+    },
+    async resolveAsset(input: unknown): Promise<Result<AssetPayload, PortError>> {
+      if (!active) return denied();
+      try {
+        const data = fields(input, ['owner', 'relativeUrl']);
+        return client.assets.resolve(ref(data['owner']), nonempty(data['relativeUrl']), null);
+      } catch {
+        return localFailure('invalid-input', 'Некорректный запрос просмотра изображения');
+      }
+    },
     async activateLink(input: unknown): Promise<Result<OpenDialogResult | null, PortError>> {
       if (!active) return denied();
       if (!links) return localFailure('unsupported', 'Открытие ссылок не подключено');

@@ -44,6 +44,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
     ).toEqual({
       methods: [
         'activateLink',
+        'addAsset',
         'confirmClose',
         'getAppInfo',
         'getOperation',
@@ -55,6 +56,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
         'reconcileOperation',
         'refreshResources',
         'removeDraft',
+        'resolveAsset',
         'resolveClose',
         'saveDocument',
         'watchResource',
@@ -116,6 +118,12 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
       .locator('meta[http-equiv="Content-Security-Policy"]')
       .getAttribute('content');
     expect(csp).toContain("default-src 'none'");
+    expect(
+      csp
+        .split(';')
+        .find((rule) => rule.trim().startsWith('img-src'))
+        ?.trim(),
+    ).toBe("img-src 'self' blob:");
     if (process.env['NEWEDITOR_TEST_DEV'] !== '1') {
       expect(csp).toContain("connect-src 'none'");
       expect(csp.split(';').find((rule) => rule.trim().startsWith('script-src'))).not.toContain(

@@ -4,6 +4,7 @@ import type { Result, StorageRef } from '../../../../core';
 import type {
   DraftKey,
   DraftRecord,
+  AssetStore,
   PortError,
   ResourceEvents,
   SaveResult,
@@ -26,11 +27,13 @@ import { createDraftRepository } from './draft-repository';
 import { draftKey, draftRevision, parseDraftKey, parseDraftRecord } from './draft-data';
 import { createResourceObserver, createWatchSignals } from './resource-observer';
 import type { WatchSignals } from './resource-observer';
+import { addLocalAsset, resolveLocalAsset } from './local-assets';
 
 export interface LocalClient extends StorageServices {
   registerPath(path: string, purpose: RegistrationPurpose): Promise<Result<StorageRef, PortError>>;
   describeResource(ref: StorageRef): Promise<Result<{ readonly path: string }, PortError>>;
   readonly events: ResourceEvents;
+  readonly assets: AssetStore;
   recoverDraft(key: DraftKey): Promise<Result<void, PortError>>;
   refreshResources(): Promise<void>;
   close(): void;
@@ -256,7 +259,22 @@ export function createLocalServices(
           }));
         },
         id: 'local',
-        assets: null,
+        assets: {
+          add(ref, payload, access) {
+            if (access !== null) return Promise.resolve(denied());
+            return withResource(ref, (record) =>
+              addLocalAsset(record.canonicalPath, payload, () => authorized(record.resourceId)),
+            );
+          },
+          resolve(ref, relativeUrl, access) {
+            if (access !== null) return Promise.resolve(denied());
+            return withResource(ref, (record) =>
+              resolveLocalAsset(record.canonicalPath, relativeUrl, () =>
+                authorized(record.resourceId),
+              ),
+            );
+          },
+        },
         access: null,
         async recoverDraft(input) {
           let key: DraftKey;

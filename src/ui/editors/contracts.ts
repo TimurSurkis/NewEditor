@@ -1,5 +1,12 @@
-import type { EditState, EditTransaction, Result, SessionId, SourceSelection } from '../../core';
-import type { CommandError } from '../../application';
+import type {
+  EditState,
+  EditTransaction,
+  Result,
+  SessionId,
+  SourceSelection,
+  StorageRef,
+} from '../../core';
+import type { CommandError, DocumentAssets } from '../../application';
 import type { ParsedMarkdown } from '../../formats';
 export type EditorMode = 'source' | 'visual';
 export interface EditorFrame {
@@ -19,11 +26,14 @@ export interface EditorHost {
   compositionChanged(active: boolean): void;
   reportError(error: CommandError, pendingInput: string | null): void;
   requestSource(selection: SourceSelection): void;
+  importImage?(files: FileList, selection: SourceSelection | null): void;
+  resolveImage?(owner: StorageRef, url: string): ReturnType<DocumentAssets['resolve']>;
 }
 export interface EditorInstance {
   render(frame: EditorFrame): void;
   flush(): Promise<Result<void, CommandError>>;
   focus(): void;
+  setVisible?(visible: boolean): void;
   destroy(): void;
 }
 export interface EditorFactory {

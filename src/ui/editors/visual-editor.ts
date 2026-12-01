@@ -19,12 +19,14 @@ import { Composition } from './composition';
 import { boundedSelection, edit } from './transaction';
 import { toSource, toVisual, visualProjection, incrementalProjection } from './visual-projection';
 import type { Projection } from './visual-projection';
+import { ImagePreviews } from './image-previews';
 
 class VisualEditor implements EditorInstance {
   private frame: EditorFrame;
   private projection: Projection;
   private readonly view: EditorView;
   private readonly composition: Composition;
+  private readonly previews: ImagePreviews | null;
   private compositionProjection: Projection | null = null;
   private ended = false;
   private animation = 0;
@@ -41,6 +43,7 @@ class VisualEditor implements EditorInstance {
       initial.markdown,
     );
     this.composition = new Composition(host);
+    this.previews = host.resolveImage ? new ImagePreviews(host.resolveImage) : null;
     this.view = new EditorView(element, {
       state: EditorState.create({ doc: this.projection.doc }),
       attributes: {
@@ -49,14 +52,11 @@ class VisualEditor implements EditorInstance {
         'aria-multiline': 'true',
       },
       editable: () => this.frame.editable,
-      handlePaste: (_view, event) => {
-        this.transferText(event.clipboardData);
-        return true;
-      },
-      handleDrop: (_view, event) => {
-        this.transferText(event.dataTransfer);
-        return true;
-      },
+      ...(this.previews
+        ? {
+            nodeViews: { image: (node) => this.previews!.nodeView(node, element.ownerDocument) },
+          }
+        : {}),
       handleTextInput: (_view, from, to, text) => {
         if (this.composition.error) return true;
         if (this.composition.active) return false;
@@ -202,7 +202,7 @@ class VisualEditor implements EditorInstance {
         },
         drop: (_view, event) => {
           event.preventDefault();
-          this.transferText(event.dataTransfer);
+          this.transferText(event.dataTransfer, event);
           return true;
         },
         cut: (_view, event) => {
@@ -423,12 +423,30 @@ class VisualEditor implements EditorInstance {
     });
     this.render(initial);
   }
-  private transferText(data: DataTransfer | null): void {
+  private transferText(data: DataTransfer | null, drop?: DragEvent): void {
     if (!this.frame.editable || this.composition.active || this.composition.error) return;
     if (data?.files.length) {
+      if (this.host.importImage) {
+        if (!drop) {
+          this.host.importImage(data.files, this.frame.selection);
+          return;
+        }
+        const hit = this.view.posAtCoords({ left: drop.clientX, top: drop.clientY });
+        const span =
+          hit &&
+          this.projection.spans.find(
+            (span) => span.editable && span.pmFrom <= hit.pos && hit.pos <= span.pmTo,
+          );
+        const offset = hit && span ? toSource(this.projection, hit.pos) : null;
+        this.host.importImage(
+          data.files,
+          offset === null ? null : { anchor: offset, head: offset },
+        );
+        return;
+      }
       const error: CommandError = {
         code: 'unsupported',
-        message: 'Вставка файлов/изображений подключается на этапе P6.3',
+        message: 'Вставка файлов недоступна на стенде',
         retryable: false,
       };
       this.composition.error = error;
@@ -747,6 +765,7 @@ class VisualEditor implements EditorInstance {
             this.projection.doc.resolve(head),
           );
     this.view.updateState(EditorState.create({ doc: this.projection.doc, selection }));
+    this.previews?.setDocument(frame.state.document.location, frame.state.document.sourceRevision);
   }
   flush() {
     return this.composition.flush();
@@ -754,10 +773,14 @@ class VisualEditor implements EditorInstance {
   focus(): void {
     this.view.focus();
   }
+  setVisible(visible: boolean): void {
+    this.previews?.setVisible(visible);
+  }
   destroy(): void {
     this.ended = true;
     cancelAnimationFrame(this.animation);
     this.composition.cancel();
+    this.previews?.destroy();
     this.view.destroy();
   }
 }

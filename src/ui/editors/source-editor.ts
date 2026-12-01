@@ -47,6 +47,28 @@ class SourceEditor implements EditorInstance {
           keymap.of(defaultKeymap),
           Prec.highest(
             EditorView.domEventHandlers({
+              paste: (event) => {
+                const files = event.clipboardData?.files;
+                if (!host.importImage || !files?.length) return false;
+                event.preventDefault();
+                if (this.frame.editable && !this.composition.active && !this.composition.error)
+                  host.importImage(files, this.frame.selection);
+                return true;
+              },
+              drop: (event, view) => {
+                const files = event.dataTransfer?.files;
+                if (!host.importImage || !files?.length) return false;
+                event.preventDefault();
+                if (this.frame.editable && !this.composition.active && !this.composition.error) {
+                  const position = view.posAtCoords({ x: event.clientX, y: event.clientY });
+                  const offset =
+                    position === null
+                      ? undefined
+                      : this.sourceMap(this.frame.state.document.text).boundaries[position];
+                  host.importImage(files, offset == null ? null : { anchor: offset, head: offset });
+                }
+                return true;
+              },
               keydown: (event) => {
                 const key = event.key.toLowerCase();
                 if (

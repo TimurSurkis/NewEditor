@@ -1,6 +1,7 @@
 import { test, expect, _electron as electron } from '@playwright/test';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -984,15 +985,20 @@ test('P6.2 code: MG-05 — HTML/mermaid и paste/drop инертны, network-ж
     await f.page.evaluate(() => {
       const data = new window.DataTransfer();
       data.items.add(new window.File(['x'], 'image.png', { type: 'image/png' }));
-      document
-        .querySelector('.workspace-visual-editor .ProseMirror')
-        .dispatchEvent(
-          new window.DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }),
-        );
+      document.querySelector('.workspace-visual-editor .ProseMirror').dispatchEvent(
+        new window.ClipboardEvent('paste', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
     });
-    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue(
-      'image.png',
-    );
+    await expect(
+      f.page.getByText('Требуется PNG, JPEG, GIF или WebP допустимого размера', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(root.locator('img[src]')).toHaveCount(0);
     expect(await f.page.evaluate(() => window.pwned)).toBeUndefined();
     await f.page.waitForTimeout(100);
     await test.info().attach('mg-05-network.json', {
@@ -1000,6 +1006,300 @@ test('P6.2 code: MG-05 — HTML/mermaid и paste/drop инертны, network-ж
       contentType: 'application/json',
     });
     expect(requests).toEqual([]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+async function imageEvent(page, selector, dropAt = null) {
+  return page.evaluate(
+    ({ selector, dropAt }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 2;
+      const ctx = canvas.getContext('2d');
+      ctx.fillRect(0, 0, 2, 2);
+      const encoded = canvas.toDataURL('image/png').split(',')[1];
+      const bytes = Uint8Array.from(window.atob(encoded), (char) => char.charCodeAt(0));
+      const data = new window.DataTransfer();
+      data.items.add(new window.File([bytes], 'image.png', { type: 'image/png' }));
+      data.setData('text/plain', 'НЕ ВСТАВЛЯТЬ');
+      const editor = document.querySelector(selector);
+      if (dropAt === null) {
+        editor.dispatchEvent(
+          new window.ClipboardEvent('paste', {
+            clipboardData: data,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      } else {
+        const text = editor.querySelector('p').firstChild;
+        const range = document.createRange();
+        range.setStart(text, dropAt);
+        range.collapse(true);
+        const box = range.getBoundingClientRect();
+        editor.dispatchEvent(
+          new window.DragEvent('drop', {
+            dataTransfer: data,
+            bubbles: true,
+            cancelable: true,
+            clientX: box.left,
+            clientY: box.top + box.height / 2,
+          }),
+        );
+      }
+      return encoded;
+    },
+    { selector, dropAt },
+  );
+}
+
+test('P6.3 MG-07: raster preview inline/reference через Blob и ноль внешних запросов', async () => {
+  const f = await fixture(
+    'Intro.\n\n![PNG](one.png) ![JPEG](two.jpg) ![GIF][ref] ![WebP](four.webp)\n\n' +
+      '![Сеть](https://remote.test/pixel.png) ![SVG](unsafe.png) ![Нет](missing.png) ![Битый](broken.png)\n\n' +
+      '[ref]: three.gif\n',
+  );
+  const requests = [];
+  f.page.on('request', (request) => {
+    if (request.url().includes('remote.test')) requests.push(request.url());
+  });
+  try {
+    for (const [file, type] of [
+      ['one.png', 'png'],
+      ['two.jpg', 'jpeg'],
+      ['four.webp', 'webp'],
+    ]) {
+      const base64 = await f.page.evaluate((type) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 2;
+        canvas.getContext('2d').fillRect(0, 0, 2, 2);
+        const data = canvas.toDataURL(`image/${type}`);
+        if (!data.startsWith(`data:image/${type};base64,`)) throw new Error('Unsupported codec');
+        return data.split(',')[1];
+      }, type);
+      await writeFile(join(f.folder, file), Buffer.from(base64, 'base64'));
+    }
+    await writeFile(
+      join(f.folder, 'three.gif'),
+      Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+    );
+    await writeFile(join(f.folder, 'unsafe.png'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    await writeFile(
+      join(f.folder, 'broken.png'),
+      (await readFile(join(f.folder, 'one.png'))).subarray(0, 33),
+    );
+    await f.mode(true);
+    const root = f.page.locator('.workspace-visual-editor');
+    for (const alt of ['PNG', 'JPEG', 'GIF', 'WebP']) {
+      const image = root.locator(`img[alt="${alt}"]`);
+      await expect(image).toHaveAttribute('src', /^blob:/);
+      await expect.poll(() => image.evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
+    }
+    await expect(root.locator('[data-image-alt="Сеть"]')).toHaveAttribute(
+      'title',
+      'Внешнее изображение не загружается',
+    );
+    await expect(root.locator('[data-image-alt="SVG"]')).toHaveAttribute('title', /Требуется PNG/);
+    await expect(root.locator('[data-image-alt="Нет"]')).toHaveAttribute('title', /не найден/);
+    await expect(root.locator('[data-image-alt="Битый"]')).toHaveAttribute('title', /повреждено/);
+    expect(await readFile(f.path)).toEqual(f.original);
+    expect(requests).toEqual([]);
+    await test.info().attach('mg-07-network.json', {
+      body: JSON.stringify(requests),
+      contentType: 'application/json',
+    });
+    const url = await root.locator('img[alt="PNG"]').getAttribute('src');
+    await visualSelection(f, 'Intro');
+    await f.page.keyboard.insertText('New');
+    await expect(root.locator('p').first()).toHaveText('New.');
+    await expect(root.locator('img[alt="PNG"]')).toHaveAttribute('src', url);
+    await f.mode(false);
+    expect(
+      await f.page.evaluate(
+        (url) =>
+          new Promise((resolve) => {
+            const image = new window.Image();
+            image.onload = () => resolve(false);
+            image.onerror = () => resolve(true);
+            image.src = url;
+          }),
+        url,
+      ),
+    ).toBe(true);
+    await f.mode(true);
+    await expect(root.locator('img[alt="PNG"]')).toHaveAttribute('src', /^blob:/);
+    expect(await root.locator('img[alt="PNG"]').getAttribute('src')).not.toBe(url);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.3 MG-07: поздний preview прежнего owner игнорируется после Save As', async () => {
+  const f = await fixture('![Картинка](local.png)\n');
+  try {
+    const target = join(f.folder, 'Другая.md');
+    await f.choose(f.path, target);
+    await f.app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('asset:resolve');
+      globalThis.previewOwners = [];
+      ipcMain.handle('asset:resolve', async (_event, { owner }) => {
+        globalThis.previewOwners.push(owner.resourceId);
+        if (globalThis.previewOwners.length === 1)
+          return new Promise((resolve) => {
+            globalThis.resolveOldPreview = resolve;
+          });
+        return {
+          ok: false,
+          error: { code: 'not-found', message: 'Нет файла новой вкладки', retryable: false },
+        };
+      });
+    });
+    await f.mode(true);
+    await expect.poll(() => f.app.evaluate(() => globalThis.previewOwners.length)).toBe(1);
+    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await expect(f.page.getByRole('tab', { name: 'Другая.md' })).toBeVisible();
+    const preview = f.page.locator('.workspace-visual-editor [data-image-alt="Картинка"]');
+    await expect(preview).toHaveAttribute('title', 'Нет файла новой вкладки');
+    const owners = await f.app.evaluate(() => globalThis.previewOwners);
+    expect(owners).toHaveLength(2);
+    expect(owners[0]).not.toBe(owners[1]);
+    await f.app.evaluate(() =>
+      globalThis.resolveOldPreview({
+        ok: true,
+        value: {
+          fileName: 'local.png',
+          mimeType: 'image/png',
+          base64:
+            'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+        },
+      }),
+    );
+    await f.page.evaluate(async () => {
+      await window.desktop.getAppInfo();
+      await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    });
+    await expect(preview.locator('img')).toHaveCount(0);
+    await expect(preview).toHaveAttribute('title', 'Нет файла новой вкладки');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.3 MG-08: paste нового Markdown, отмена первого save, относительная ссылка и undo/reopen', async () => {
+  const f = await fixture('Другой документ\n');
+  const selector = '.workspace-source-editor .cm-content';
+  const target = join(f.folder, 'Новый файл.md');
+  try {
+    await f.page.getByRole('button', { name: 'Новый Markdown', exact: true }).click();
+    await expect(f.page.getByRole('tab')).toHaveCount(2);
+    await f.page.locator(selector).press('End');
+    await f.page.keyboard.insertText('До ');
+    await imageEvent(f.page, selector);
+    await expect(
+      f.page.getByText('Изображение не вставлено: сначала сохраните Markdown-файл', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(f.page.locator(selector)).toHaveText('До ');
+    expect(await readdir(f.folder)).not.toContain('Новый файл.md.assets');
+    await f.choose(target, target);
+    let expected;
+    if (process.env.NEWEDITOR_SYSTEM_CLIPBOARD === '1') {
+      const clipboardImage = join(f.folder, 'system-clipboard.png');
+      await writeFile(
+        clipboardImage,
+        Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      );
+      execFileSync('xclip', ['-selection', 'clipboard', '-t', 'image/png', '-i', clipboardImage], {
+        stdio: 'ignore',
+      });
+      await f.page.evaluate(() => {
+        window.pastedImage = new Promise((resolve) => {
+          window.addEventListener(
+            'paste',
+            async (event) => {
+              const file = event.clipboardData.files.item(0);
+              if (!file) return resolve(null);
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              resolve(window.btoa(String.fromCharCode(...bytes)));
+            },
+            { once: true, capture: true },
+          );
+        });
+      });
+      await f.page.locator(selector).press('ControlOrMeta+v');
+      expected = await f.page.evaluate(() => window.pastedImage);
+      expect(expected).toBeTruthy();
+    } else expected = await imageEvent(f.page, selector);
+    await expect(f.page.locator(selector)).toContainText('![Изображение]');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    expect(await readFile(target, 'utf8')).toBe('До ');
+    const [file] = await readdir(target + '.assets');
+    expect(file).toMatch(/^image-[0-9a-f-]+\.png$/);
+    expect((await readFile(join(target + '.assets', file))).toString('base64')).toBe(expected);
+    await f.mode(true);
+    await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.locator('img[alt="Изображение"]')).toHaveCount(0);
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(target, 'utf8')).toBe(
+      `До ![Изображение](${encodeURIComponent('Новый файл.md.assets')}/${file})`,
+    );
+    await f.page.getByRole('button', { name: 'Закрыть Новый файл.md', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await f.mode(true);
+    await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.3 MG-08: visual drop использует позицию указателя, ошибка записи не меняет source', async () => {
+  const f = await fixture('Before and after.\r\n');
+  const selector = '.workspace-visual-editor .ProseMirror';
+  try {
+    await f.mode(true);
+    await writeFile(f.path + '.assets', 'Не каталог');
+    await imageEvent(f.page, selector, 7);
+    await expect(f.page.getByText('Недоступный путь изображения', { exact: true })).toBeVisible();
+    expect(await readFile(f.path)).toEqual(f.original);
+    expect(await readFile(f.path + '.assets', 'utf8')).toBe('Не каталог');
+    await expect(f.page.locator(selector)).toHaveText('Before and after.');
+    await rm(f.path + '.assets');
+    const dropped = join(f.folder, 'drop.png');
+    await writeFile(
+      dropped,
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+        'base64',
+      ),
+    );
+    const { x, y } = await f.page.locator(`${selector} p`).evaluate((paragraph) => {
+      const range = document.createRange();
+      range.setStart(paragraph.firstChild, 7);
+      range.collapse(true);
+      const box = range.getBoundingClientRect();
+      return { x: box.left, y: box.top + box.height / 2 };
+    });
+    const cdp = await f.app.context().newCDPSession(f.page);
+    const data = { items: [], files: [dropped], dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver', 'drop'])
+      await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
+    await cdp.detach();
+    await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const [file] = await readdir(f.path + '.assets');
+    expect(await readFile(f.path, 'utf8')).toBe(
+      `Before ![Изображение](${encodeURIComponent('Заметки.md.assets')}/${file})and after.\r\n`,
+    );
   } finally {
     await f.cleanup();
   }

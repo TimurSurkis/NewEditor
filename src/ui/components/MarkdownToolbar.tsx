@@ -98,9 +98,7 @@ function LinkDialog({
           </p>
         )}
         {snapshot.image && (
-          <p>
-            Preview и вставка байтов изображения подключаются в P6.3; внешний адрес не загружается.
-          </p>
+          <p>Локальные изображения показываются после проверки; внешние адреса не загружаются.</p>
         )}
         {error && <p role="alert">{error}</p>}
         <button type="submit" disabled={busy}>

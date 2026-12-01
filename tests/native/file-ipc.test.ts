@@ -233,6 +233,9 @@ test('link IPC: точные DTO/owner, подтверждение http, фак�
     'https://user:pass@host/',
     'https://host/\n',
     'C:\\file.md',
+    '\\\\host\\share\\file.md',
+    'JaVaScRiPt:alert%281%29',
+    'https://host/\t',
   ])
     assert.equal((await ipc.activateLink({ owner, url })).ok, false);
   assert.equal(

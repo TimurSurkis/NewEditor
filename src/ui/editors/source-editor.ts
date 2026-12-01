@@ -154,6 +154,7 @@ class SourceEditor implements EditorInstance {
         }
       },
     });
+    this.view.dom.ownerDocument.defaultView?.addEventListener('scroll', this.onScroll);
     this.render(initial);
   }
   private makeEdit(
@@ -230,10 +231,21 @@ class SourceEditor implements EditorInstance {
   focus(): void {
     this.view.focus();
   }
+  private readonly onScroll = () => {
+    if (this.view.dom.isConnected) this.host.scrollChanged?.('source', this.getScroll());
+  };
+  getScroll() {
+    const window = this.view.dom.ownerDocument.defaultView;
+    return { top: window?.scrollY ?? 0, left: window?.scrollX ?? 0 };
+  }
+  setScroll(position: { readonly top: number; readonly left: number }): void {
+    this.view.dom.ownerDocument.defaultView?.scrollTo(position.left, position.top);
+  }
   revealSelection(): void {
     this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main.head) });
   }
   destroy(): void {
+    this.view.dom.ownerDocument.defaultView?.removeEventListener('scroll', this.onScroll);
     this.ended = true;
     cancelAnimationFrame(this.animation);
     this.composition.cancel();

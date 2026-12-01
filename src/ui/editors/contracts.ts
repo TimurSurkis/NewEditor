@@ -24,7 +24,7 @@ export interface EditorHost {
   redo(): Result<EditorFrame, CommandError>;
   selectionChanged(selection: SourceSelection): void;
   compositionChanged(active: boolean): void;
-  scrollChanged?(position: { readonly top: number; readonly left: number }): void;
+  scrollChanged?(mode: EditorMode, position: { readonly top: number; readonly left: number }): void;
   reportError(error: CommandError, pendingInput: string | null): void;
   requestSource(selection: SourceSelection): void;
   importImage?(files: FileList, selection: SourceSelection | null): void;

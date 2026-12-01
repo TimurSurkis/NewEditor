@@ -146,6 +146,7 @@ interface Entry {
   matches: readonly TextMatch[];
   parsed: ParsedMarkdown | null;
   visualScroll: { readonly top: number; readonly left: number } | null;
+  sourceScroll: { readonly top: number; readonly left: number } | null;
 }
 
 export class WorkspaceEditor {
@@ -421,6 +422,7 @@ export class WorkspaceEditor {
         matches: [],
         parsed: null,
         visualScroll: null,
+        sourceScroll: null,
       };
       this.entries.set(id, entry);
       const current = entry;
@@ -635,8 +637,10 @@ export class WorkspaceEditor {
         this.refresh(entry, false);
         void this.switchMode(entry.id, 'source');
       },
-      scrollChanged: (position) => {
-        entry.visualScroll = position;
+      scrollChanged: (mode, position) => {
+        if (entry.view.mode !== mode || this.active !== entry.id) return;
+        if (mode === 'visual') entry.visualScroll = position;
+        else entry.sourceScroll = position;
       },
     };
   }
@@ -653,6 +657,8 @@ export class WorkspaceEditor {
     );
     if (entry.view.mode === 'visual' && entry.visualScroll)
       entry.instance.setScroll?.(entry.visualScroll);
+    if (entry.view.mode === 'source' && entry.sourceScroll)
+      entry.instance.setScroll?.(entry.sourceScroll);
   }
   private modeContainer(element: HTMLElement, mode: EditorMode): HTMLElement | null {
     if (!element.ownerDocument) return null;
@@ -674,6 +680,8 @@ export class WorkspaceEditor {
   }
   private setMode(entry: Entry, mode: EditorMode): void {
     if (entry.view.mode === mode || !entry.view.markdown) return;
+    if (entry.view.mode === 'source')
+      entry.sourceScroll = entry.instance?.getScroll?.() ?? entry.sourceScroll;
     this.generation++;
     if (mode === 'visual') this.parse(entry); // Подготовка до уничтожения старого движка.
     const element = entry.element;
@@ -729,6 +737,7 @@ export class WorkspaceEditor {
       return this.run(id, (entry) => {
         this.setMode(entry, mode);
         entry.instance?.focus();
+        if (entry.sourceScroll) entry.instance?.setScroll?.(entry.sourceScroll);
       });
     return this.run(id, async (entry) => {
       if (mode === 'visual') {

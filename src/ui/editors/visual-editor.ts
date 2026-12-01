@@ -778,7 +778,7 @@ class VisualEditor implements EditorInstance {
     this.view.dispatch(this.view.state.tr.scrollIntoView());
   }
   private readonly onScroll = () => {
-    if (this.view.dom.isConnected) this.host.scrollChanged?.(this.getScroll());
+    if (this.view.dom.isConnected) this.host.scrollChanged?.('visual', this.getScroll());
   };
   getScroll() {
     return { top: this.view.dom.scrollTop, left: this.view.dom.scrollLeft };

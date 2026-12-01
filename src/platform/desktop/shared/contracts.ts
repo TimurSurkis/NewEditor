@@ -24,6 +24,10 @@ export interface StorageHealth {
 }
 
 export interface DesktopApi {
+  activateLink(input: {
+    readonly owner: StorageRef | null;
+    readonly url: string;
+  }): Promise<Result<OpenDialogResult | null, PortError>>;
   getAppInfo(): Promise<Result<AppInfo, PortError>>;
   getStorageHealth(): Promise<Result<StorageHealth, PortError>>;
   pickOpen(): Promise<Result<OpenDialogResult | null, PortError>>;
@@ -48,6 +52,10 @@ export type ResourceNotification = { readonly subscriptionId: string } & (
 );
 
 export interface DesktopIpcMap {
+  'link:activate': {
+    readonly request: { readonly owner: StorageRef | null; readonly url: string };
+    readonly response: Result<OpenDialogResult | null, PortError>;
+  };
   'resource:watch': {
     readonly request: { readonly ref: StorageRef; readonly subscriptionId: string };
     readonly response: Result<null, PortError>;
@@ -96,6 +104,7 @@ export interface DesktopIpcMap {
 }
 
 export const channels = {
+  activateLink: 'link:activate',
   watchResource: 'resource:watch',
   unwatchResource: 'resource:unwatch',
   refreshResources: 'resource:refresh',

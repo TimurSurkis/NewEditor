@@ -43,6 +43,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
       })),
     ).toEqual({
       methods: [
+        'activateLink',
         'confirmClose',
         'getAppInfo',
         'getOperation',

@@ -13,6 +13,12 @@ import {
   planCodeEdit,
   tableContext,
   sourceRange,
+  markdownLinkContext,
+  planLinkEdit,
+  classifyMarkdownUrl,
+  markdownHeadings,
+  mapText,
+  incrementalMarkdown,
 } from '../../formats';
 import type {
   BasicMarkdownAction,
@@ -21,6 +27,7 @@ import type {
   ParsedMarkdown,
   TableAction,
   CodeAction,
+  LinkAction,
   TableAlignment,
 } from '../../formats';
 import type {
@@ -33,8 +40,10 @@ import type {
 import { sourceEditor } from './source-editor';
 import { visualEditor } from './visual-editor';
 import { boundedSelection, edit } from './transaction';
+import { prepareMarkdown } from './markdown-preparation';
 
 export interface SourceView {
+  readonly preparing: boolean;
   readonly block: 'code' | 'rule' | 'text' | 'protected' | null;
   readonly sourceRevision: number;
   readonly table: {
@@ -71,6 +80,7 @@ export interface SourceView {
   readonly canRedo: boolean;
 }
 const empty: SourceView = Object.freeze({
+  preparing: false,
   block: null,
   sourceRevision: 0,
   table: null,
@@ -102,7 +112,24 @@ const cancelled = (): Result<void, CommandError> => ({
   ok: false,
   error: { code: 'cancelled', message: 'Команда отменена: сессия изменилась', retryable: false },
 });
+export interface LinkDialogSnapshot {
+  readonly id: string;
+  readonly image: boolean;
+  readonly revision: number;
+  readonly stateRevision: number;
+  readonly owner: string;
+  readonly generation: number;
+  readonly selection: SourceSelection;
+  readonly url: string;
+  readonly title: string;
+  readonly label: string;
+  readonly reference: boolean;
+  readonly existing: boolean;
+}
 interface Entry {
+  container: HTMLElement | null;
+  inactive: { mode: EditorMode; instance: EditorInstance; container: HTMLElement } | null;
+  preparation: { cancel: () => void } | null;
   readonly id: string;
   readonly listeners: Set<() => void>;
   stop: () => void;
@@ -116,6 +143,130 @@ interface Entry {
 }
 
 export class WorkspaceEditor {
+  private linkOpener: ((id: string, url: string) => Promise<void>) | null = null;
+  setLinkOpener(opener: (id: string, url: string) => Promise<void>): void {
+    this.linkOpener = opener;
+  }
+  async prepareLinkDialog(id: string, image = false): Promise<LinkDialogSnapshot | null> {
+    const generation = this.generation;
+    const flushed = await this.flush(id);
+    const entry = this.entry(id);
+    if (
+      !flushed.ok ||
+      !entry ||
+      this.active !== id ||
+      generation !== this.generation ||
+      entry.view.busy ||
+      this.locked.has(id)
+    )
+      return null;
+    const parsed = this.parse(entry),
+      selection = entry.view.selection;
+    const context = markdownLinkContext(parsed, selection, image);
+    return {
+      id,
+      image,
+      revision: parsed.sourceRevision,
+      stateRevision: this.frame(entry).state.stateRevision,
+      owner: JSON.stringify(this.frame(entry).state.document.location),
+      generation,
+      selection: { ...selection },
+      url: context?.url ?? '',
+      title: context?.title ?? '',
+      label:
+        context?.label ??
+        mapText(
+          parsed.text.slice(
+            Math.min(selection.anchor, selection.head),
+            Math.max(selection.anchor, selection.head),
+          ),
+          true,
+        ).text,
+      reference: context?.reference ?? false,
+      existing: !!context,
+    };
+  }
+  async submitLinkDialog(
+    snapshot: LinkDialogSnapshot,
+    action: LinkAction | TableAction,
+  ): Promise<boolean> {
+    const flushed = await this.flush(snapshot.id),
+      entry = this.entry(snapshot.id);
+    if (!entry || !flushed.ok) return false;
+    const frame = this.frame(entry);
+    if (
+      this.active !== snapshot.id ||
+      snapshot.generation !== this.generation ||
+      frame.state.stateRevision !== snapshot.stateRevision ||
+      frame.state.document.sourceRevision !== snapshot.revision ||
+      JSON.stringify(frame.state.document.location) !== snapshot.owner ||
+      this.locked.has(snapshot.id)
+    ) {
+      this.report(
+        snapshot.id,
+        'Документ или вкладка изменились; откройте диалог заново. Введённые параметры сохранены.',
+      );
+      return false;
+    }
+    const plan = action.kind.startsWith('table-')
+      ? planTableEdit(this.parse(entry), snapshot.selection, action as TableAction)
+      : planLinkEdit(this.parse(entry), snapshot.selection, action as LinkAction);
+    if (!plan.ok) {
+      this.report(snapshot.id, plan.error.message);
+      return false;
+    }
+    const tx = edit(frame, plan.value.body.changes, plan.value.selection);
+    const result = tx.ok ? this.command(entry, () => this.app.apply(snapshot.id, tx.value)) : tx;
+    if (!result.ok) {
+      this.report(snapshot.id, result.error.message);
+      return false;
+    }
+    entry.instance?.render(result.value);
+    entry.instance?.focus();
+    return true;
+  }
+  async activateLink(id: string): Promise<void> {
+    const generation = this.generation,
+      flushed = await this.flush(id),
+      entry = this.entry(id);
+    if (!entry || !flushed.ok || this.active !== id || generation !== this.generation) return;
+    const parsed = this.parse(entry),
+      context = markdownLinkContext(parsed, entry.view.selection);
+    if (!context) {
+      this.report(id, 'Выберите ссылку');
+      return;
+    }
+    const target = classifyMarkdownUrl(context.url);
+    if (!target) {
+      this.report(id, 'Адрес доступен для копирования, но его открытие запрещено');
+      return;
+    }
+    if (target.kind === 'fragment') {
+      const heading = markdownHeadings(parsed).find((heading) => heading.id === target.value);
+      if (!heading) {
+        this.report(id, 'Заголовок по ссылке не найден');
+        return;
+      }
+      this.select(entry, { anchor: heading.from, head: heading.from });
+      return;
+    }
+    if (!this.linkOpener) {
+      this.report(id, 'Открытие ссылок не подключено');
+      return;
+    }
+    await this.linkOpener(id, context.url);
+  }
+  jumpToFragment(id: string, url: string): void {
+    const entry = this.entry(id),
+      target = classifyMarkdownUrl(url);
+    if (!entry || target?.kind !== 'fragment') return;
+    const heading = markdownHeadings(this.parse(entry)).find((h) => h.id === target.value);
+    if (!heading) {
+      this.report(id, 'Заголовок по ссылке не найден');
+      return;
+    }
+    this.select(entry, { anchor: heading.from, head: heading.from });
+  }
   private readonly entries = new Map<string, Entry>();
   private active: string | null = null;
   private generation = 0;
@@ -124,11 +275,15 @@ export class WorkspaceEditor {
     private readonly app: DocumentApplication,
     private readonly factory: EditorFactory = sourceEditor,
     private readonly visualFactory: EditorFactory = visualEditor,
+    private readonly preparer: typeof prepareMarkdown = prepareMarkdown,
   ) {}
   private entry(id: string): Entry | undefined {
     let entry = this.entries.get(id);
     if (!entry && this.app.getSnapshot(id)) {
       entry = {
+        container: null,
+        inactive: null,
+        preparation: null,
         id,
         listeners: new Set(),
         stop: () => {},
@@ -142,12 +297,17 @@ export class WorkspaceEditor {
       };
       this.entries.set(id, entry);
       const current = entry;
-      entry.stop = this.app.subscribe(id, () => this.refresh(current));
+      entry.stop = this.app.subscribe(id, () => {
+        if (!current.dispatching) this.refresh(current);
+      });
       this.refresh(entry, false);
     }
     return entry;
   }
   getSnapshot = (id: string): SourceView => this.entry(id)?.view ?? empty;
+  focusDocument(id: string): void {
+    if (this.active === id) this.entries.get(id)?.instance?.focus();
+  }
   subscribe = (id: string, listener: () => void): (() => void) => {
     const entry = this.entry(id);
     entry?.listeners.add(listener);
@@ -158,12 +318,14 @@ export class WorkspaceEditor {
   synchronize(ids: readonly string[], active: string | null, locked: readonly string[] = []): void {
     if (this.active !== active) this.generation++;
     this.active = active;
+    for (const entry of this.entries.values()) if (entry.id !== active) entry.preparation?.cancel();
     const previous = this.locked;
     this.locked = new Set(locked);
     for (const [id, entry] of this.entries)
       if (!ids.includes(id)) {
         entry.stop();
         entry.instance?.destroy();
+        entry.inactive?.instance.destroy();
         entry.listeners.clear();
         this.entries.delete(id);
       }
@@ -211,12 +373,27 @@ export class WorkspaceEditor {
     const selection = boundedSelection(session.edit.document.text, entry.view.selection),
       from = Math.min(selection.anchor, selection.head),
       to = Math.max(selection.anchor, selection.head);
+    const toolbar =
+      entry.parsed?.text === session.edit.document.text &&
+      entry.parsed.sourceRevision === session.edit.document.sourceRevision
+        ? {
+            ...entry.parsed,
+            tree: {
+              ...entry.parsed.tree,
+              children: entry.parsed.tree.children.filter((node) =>
+                from === to
+                  ? sourceRange(node).from <= from && sourceRange(node).to >= from
+                  : sourceRange(node).from < to && sourceRange(node).to > from,
+              ),
+            },
+          }
+        : null;
     entry.view = Object.freeze({
       ...entry.view,
       sourceRevision: session.edit.document.sourceRevision,
       table: (() => {
-        if (entry.parsed?.text !== session.edit.document.text) return null;
-        const context = tableContext(entry.parsed, selection);
+        if (!toolbar) return null;
+        const context = tableContext(toolbar, selection);
         return context
           ? {
               row: context.row,
@@ -229,8 +406,8 @@ export class WorkspaceEditor {
       })(),
       markdown: session.edit.document.format === 'markdown',
       block: (() => {
-        if (entry.parsed?.text !== session.edit.document.text) return null;
-        const block = entry.parsed.tree.children.find(
+        if (!toolbar) return null;
+        const block = toolbar.tree.children.find(
           (n) => sourceRange(n).from <= from && sourceRange(n).to >= to,
         );
         return block?.type === 'code'
@@ -241,29 +418,22 @@ export class WorkspaceEditor {
               ? 'text'
               : 'protected';
       })(),
-      containers:
-        entry.parsed?.text === session.edit.document.text
-          ? Object.fromEntries(
-              (['quote', 'bullet', 'ordered', 'task', 'indent', 'outdent'] as const).map((key) => {
-                const active =
-                  key === 'indent' || key === 'outdent'
-                    ? false
-                    : containerState(entry.parsed!, selection, key);
-                return [
-                  key,
-                  { active, reason: containerActionReason(entry.parsed!, selection, key) },
-                ];
-              }),
-            )
-          : {},
+      containers: toolbar
+        ? Object.fromEntries(
+            (['quote', 'bullet', 'ordered', 'task', 'indent', 'outdent'] as const).map((key) => {
+              const active =
+                key === 'indent' || key === 'outdent'
+                  ? false
+                  : containerState(toolbar, selection, key);
+              return [key, { active, reason: containerActionReason(toolbar, selection, key) }];
+            }),
+          )
+        : {},
       inline: Object.freeze(
         Object.fromEntries(
           (['strong', 'emphasis', 'strike', 'code'] as const).map((style) => [
             style,
-            entry.parsed?.sourceRevision === session.edit.document.sourceRevision &&
-            entry.parsed.text === session.edit.document.text
-              ? markdownStyleState(entry.parsed, selection, style)
-              : undefined,
+            toolbar ? markdownStyleState(toolbar, selection, style) : undefined,
           ]),
         ) as Record<InlineStyle, boolean | 'mixed' | undefined>,
       ),
@@ -296,6 +466,10 @@ export class WorkspaceEditor {
     try {
       const result = action();
       if (!result.ok) return result;
+      if (entry.view.mode === 'visual' && entry.parsed) {
+        const document = this.app.getSnapshot(entry.id)!.edit.document;
+        entry.parsed = incrementalMarkdown(entry.parsed, document.text, document.sourceRevision);
+      }
       entry.view = { ...entry.view, selection: result.value.selection, error: null, pending: null };
       this.refresh(entry, false);
       return { ok: true, value: this.frame(entry) };
@@ -334,26 +508,62 @@ export class WorkspaceEditor {
     if (!entry) return;
     this.detach(id);
     entry.element = element;
+    entry.container = this.modeContainer(element, entry.view.mode);
     entry.instance = (entry.view.mode === 'visual' ? this.visualFactory : this.factory).mount(
-      element,
+      entry.container ?? element,
       this.host(entry),
       this.frame(entry),
     );
+  }
+  private modeContainer(element: HTMLElement, mode: EditorMode): HTMLElement | null {
+    if (!element.ownerDocument) return null;
+    element.style.position = 'relative';
+    const container = element.ownerDocument.createElement('div');
+    container.className = 'editor-mode-cache';
+    container.dataset['mode'] = mode;
+    element.appendChild(container);
+    return container;
+  }
+  private showContainer(container: HTMLElement, visible: boolean): void {
+    container.inert = !visible;
+    container.style.visibility = visible ? '' : 'hidden';
+    container.style.position = visible ? '' : 'absolute';
+    container.style.inset = visible ? '' : '0';
+    container.style.width = visible ? '' : '100%';
+    if (visible) container.removeAttribute('aria-hidden');
+    else container.setAttribute('aria-hidden', 'true');
   }
   private setMode(entry: Entry, mode: EditorMode): void {
     if (entry.view.mode === mode || !entry.view.markdown) return;
     if (mode === 'visual') this.parse(entry); // Подготовка до уничтожения старого движка.
     const element = entry.element;
-    entry.instance?.destroy();
+    const restored = entry.inactive?.mode === mode ? entry.inactive : null;
+    entry.inactive = null;
+    if (entry.container && entry.instance) {
+      this.showContainer(entry.container, false);
+      entry.inactive = {
+        mode: entry.view.mode,
+        instance: entry.instance,
+        container: entry.container,
+      };
+    } else entry.instance?.destroy();
     entry.instance = null;
+    entry.container = null;
     entry.view = { ...entry.view, mode };
     try {
-      if (element)
+      if (element && restored) {
+        this.showContainer(restored.container, true);
+        entry.container = restored.container;
+        entry.instance = restored.instance;
+        entry.instance.render(this.frame(entry));
+      } else if (element) {
+        entry.container = this.modeContainer(element, mode);
         entry.instance = (mode === 'visual' ? this.visualFactory : this.factory).mount(
-          element,
+          entry.container ?? element,
           this.host(entry),
           this.frame(entry),
         );
+      }
     } catch {
       entry.view = {
         ...entry.view,
@@ -361,15 +571,73 @@ export class WorkspaceEditor {
         error: 'Не удалось подготовить визуальный режим; исходник сохранён',
       };
       if (element)
-        entry.instance = this.factory.mount(element, this.host(entry), this.frame(entry));
+        if (entry.inactive?.mode === 'source') {
+          entry.container?.remove();
+          entry.container = entry.inactive.container;
+          this.showContainer(entry.container, true);
+          entry.instance = entry.inactive.instance;
+          entry.inactive = null;
+          entry.instance.render(this.frame(entry));
+        } else entry.instance = this.factory.mount(element, this.host(entry), this.frame(entry));
     }
     this.refresh(entry, false);
   }
   switchMode(id: string, mode: EditorMode): Promise<void> {
-    return this.run(id, (entry) => {
+    if (mode === 'source')
+      return this.run(id, (entry) => {
+        this.setMode(entry, mode);
+        entry.instance?.focus();
+      });
+    return this.run(id, async (entry) => {
+      if (mode === 'visual') {
+        const document = this.app.getSnapshot(id)!.edit.document;
+        if (
+          entry.parsed?.sourceRevision !== document.sourceRevision ||
+          entry.parsed.text !== document.text
+        ) {
+          const generation = this.generation;
+          const preparation = this.preparer(
+            document.text,
+            document.sourceRevision,
+            id + ':' + generation + ':' + document.sourceRevision,
+          );
+          entry.preparation = preparation;
+          entry.view = { ...entry.view, preparing: true };
+          this.refresh(entry, false);
+          try {
+            const parsed = await preparation.result;
+            const current = this.app.getSnapshot(id)?.edit.document;
+            if (
+              entry.preparation !== preparation ||
+              generation !== this.generation ||
+              this.active !== id ||
+              !current ||
+              current.text !== document.text ||
+              current.sourceRevision !== document.sourceRevision
+            )
+              return;
+            entry.parsed = parsed;
+          } catch (error) {
+            if (entry.preparation !== preparation || generation !== this.generation) return;
+            throw error;
+          } finally {
+            if (entry.preparation === preparation) entry.preparation = null;
+            entry.view = { ...entry.view, preparing: false };
+          }
+        }
+      }
       this.setMode(entry, mode);
       entry.instance?.focus();
     });
+  }
+  cancelPreparation(id: string): void {
+    const entry = this.entries.get(id);
+    const preparation = entry?.preparation;
+    if (!entry || !preparation) return;
+    entry.preparation = null;
+    preparation.cancel();
+    entry.view = { ...entry.view, preparing: false, error: null };
+    this.refresh(entry, false);
   }
   format(
     id: string,
@@ -378,6 +646,7 @@ export class WorkspaceEditor {
       | ContainerAction
       | TableAction
       | CodeAction
+      | LinkAction
       | { readonly kind: 'toggle-inline'; readonly style: InlineStyle },
     expectedRevision?: number,
   ): Promise<void> {
@@ -390,7 +659,7 @@ export class WorkspaceEditor {
         this.report(id, 'Документ изменился, откройте диалог таблицы заново');
         return;
       }
-      const chosen: BasicMarkdownAction | ContainerAction | TableAction | CodeAction =
+      const chosen: BasicMarkdownAction | ContainerAction | TableAction | CodeAction | LinkAction =
         requested.kind === 'toggle-inline'
           ? {
               kind: 'inline',
@@ -404,8 +673,9 @@ export class WorkspaceEditor {
           sourceRange(node).from <= Math.min(frame.selection.anchor, frame.selection.head) &&
           sourceRange(node).to >= Math.max(frame.selection.anchor, frame.selection.head),
       );
-      const plan =
-        chosen.kind === 'inline' || chosen.kind === 'heading'
+      const plan = ['set-link', 'remove-link', 'set-image', 'remove-image'].includes(chosen.kind)
+        ? planLinkEdit(parsed, frame.selection, chosen as LinkAction)
+        : chosen.kind === 'inline' || chosen.kind === 'heading'
           ? planBasicMarkdown(parsed, frame.selection, chosen)
           : ((chosen.kind === 'replace-text' || chosen.kind === 'insert-text') && codeBody) ||
               [
@@ -434,6 +704,11 @@ export class WorkspaceEditor {
   detach(id: string): void {
     const entry = this.entries.get(id);
     if (entry) {
+      entry.inactive?.instance.destroy();
+      entry.inactive?.container.remove();
+      entry.container?.remove();
+      entry.container = null;
+      entry.inactive = null;
       entry.instance?.destroy();
       entry.instance = null;
       entry.element = null;
@@ -493,7 +768,7 @@ export class WorkspaceEditor {
     this.app.breakUndoGroup(id);
     this.refresh(entry, false);
   }
-  private async run(id: string, action: (entry: Entry) => void): Promise<void> {
+  private async run(id: string, action: (entry: Entry) => void | Promise<void>): Promise<void> {
     const entry = this.entry(id);
     if (!entry || entry.view.busy || this.locked.has(id)) return;
     const generation = this.generation;
@@ -508,7 +783,8 @@ export class WorkspaceEditor {
         this.locked.has(id)
       )
         return;
-      action(entry);
+      const completion = action(entry);
+      if (completion) await completion;
     } catch {
       this.report(id, 'Не удалось выполнить команду редактора; исходный текст сохранён');
     } finally {

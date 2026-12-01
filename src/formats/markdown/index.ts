@@ -15,3 +15,5 @@ export * from './paragraph-editing';
 export * from './container-editing';
 export * from './table-editing';
 export * from './code-editing';
+export * from './link-editing';
+export * from './incremental';

@@ -95,10 +95,12 @@
   font-size: 12px;
   color: #805622;
 }
-.workspace-source-editor .cm-editor {
+.workspace-source-editor .cm-editor,
+.editor-mode-cache[data-mode='source'] .cm-editor {
   min-height: 260px;
 }
-.workspace-source-editor .cm-content {
+.workspace-source-editor .cm-content,
+.editor-mode-cache[data-mode='source'] .cm-content {
   padding: 16px;
   font: 14px/1.6 monospace;
 }
@@ -121,12 +123,14 @@
   padding: 0.75rem;
   border: 1px solid #ccd2dc;
 }
-.workspace-visual-editor {
+.workspace-visual-editor,
+.workspace-source-editor {
   background: white;
   border: 1px solid #cbd2dc;
   border-radius: 4px;
 }
-.workspace-visual-editor .ProseMirror {
+.workspace-visual-editor .ProseMirror,
+.editor-mode-cache[data-mode='visual'] .ProseMirror {
   min-height: 280px;
   max-height: 55vh;
   overflow: auto;

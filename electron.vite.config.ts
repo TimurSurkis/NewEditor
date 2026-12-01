@@ -20,6 +20,14 @@ export default defineConfig({
     },
   },
   renderer: {
+    // The parser also runs in a worker: the DOM decoder variant requires document.
+    resolve: {
+      alias: {
+        'decode-named-character-reference': resolve(
+          'node_modules/decode-named-character-reference/index.js',
+        ),
+      },
+    },
     root: resolve('src/platform/desktop/renderer'),
     plugins: [
       react(),

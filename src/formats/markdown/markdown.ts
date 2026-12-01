@@ -1,12 +1,31 @@
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
+import { gfmAutolinkLiteralFromMarkdown } from 'mdast-util-gfm-autolink-literal';
 import type { Nodes, Root } from 'mdast';
-import type { ModelError, Result, SourceSelection, TransactionBody } from '../../core';
+import type { ModelError, Result, SourceSelection, TransactionBody, TextChange } from '../../core';
 import { preferredLineEnding } from '../../core';
 
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(function () {
+    const synthetic = gfmAutolinkLiteralFromMarkdown().transforms ?? [];
+    const removeSynthetic = (
+      extensions: NonNullable<ReturnType<typeof gfmAutolinkLiteralFromMarkdown>>[],
+    ) => {
+      for (const extension of extensions)
+        if (extension.transforms)
+          extension.transforms = extension.transforms.filter(
+            (transform) => !synthetic.includes(transform),
+          );
+    };
+    for (const extension of this.data('fromMarkdownExtensions') ?? []) {
+      removeSynthetic(Array.isArray(extension) ? extension : [extension]);
+    }
+  });
 export interface ParsedMarkdown {
+  readonly incremental?: { readonly baseRevision: number; readonly change: TextChange };
   readonly text: string;
   readonly sourceRevision: number;
   readonly tree: Root;

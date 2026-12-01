@@ -58,6 +58,90 @@ test('file IPC: отмена/неверный input не создают ресу
   assert.equal(f.count(), 0);
 });
 
+test('link IPC: точные DTO/owner, подтверждение http, фактический выбор локального файла', async (t) => {
+  const f = await fixture(t),
+    owner = value(await f.client.registerPath(f.path, 'open'));
+  const calls: string[] = [];
+  let approved = false;
+  const ipc = createFileIpc(f.client, async () => null, undefined, undefined, {
+    async confirmExternal(url) {
+      calls.push('confirm:' + url);
+      return approved;
+    },
+    async openExternal(url) {
+      calls.push('open:' + url);
+    },
+    async pickLinked(path) {
+      calls.push('pick:' + path);
+      return [f.path];
+    },
+  });
+  for (const url of [
+    'javascript:x',
+    'data:text/html,x',
+    'file:///x',
+    '//host/x',
+    'https://user:pass@host/',
+    'https://host/\n',
+    'C:\\file.md',
+  ])
+    assert.equal((await ipc.activateLink({ owner, url })).ok, false);
+  assert.equal(
+    (await ipc.activateLink({ owner, url: 'https://example.test/', extra: true })).ok,
+    false,
+  );
+  const other = f.services.createClient({});
+  const foreign = createFileIpc(other, async () => null, undefined, undefined, {
+    async confirmExternal() {
+      throw Error('must not confirm');
+    },
+    async openExternal() {
+      throw Error('must not open');
+    },
+    async pickLinked() {
+      throw Error('must not pick');
+    },
+  });
+  assert.equal((await foreign.activateLink({ owner, url: 'https://example.test/' })).ok, false);
+  assert.deepEqual(await ipc.activateLink({ owner, url: 'HTTPS://EXAMPLE.TEST' }), {
+    ok: true,
+    value: null,
+  });
+  assert.deepEqual(calls, ['confirm:https://example.test/']);
+  approved = true;
+  value(await ipc.activateLink({ owner, url: 'https://example.test/' }));
+  assert.equal(calls.at(-1), 'open:https://example.test/');
+  const picked = value(await ipc.activateLink({ owner, url: 'other.md#heading' }));
+  assert.equal(picked?.documents[0]?.displayName, 'Документ.txt');
+  assert.equal(calls.at(-1), 'pick:' + join(f.folder, 'other.md'));
+  assert.equal(f.count(), 1);
+  ipc.close();
+  assert.equal((await ipc.activateLink({ owner, url: 'https://example.test/' })).ok, false);
+});
+
+test('link IPC: отзыв клиента во время подтверждения не вызывает shell', async (t) => {
+  const f = await fixture(t),
+    pending = gate();
+  let shellCalls = 0;
+  const ipc = createFileIpc(f.client, async () => null, undefined, undefined, {
+    async confirmExternal() {
+      await pending.promise;
+      return true;
+    },
+    async openExternal() {
+      shellCalls++;
+    },
+    async pickLinked() {
+      return null;
+    },
+  });
+  const request = ipc.activateLink({ owner: null, url: 'https://example.test/' });
+  ipc.close();
+  pending.resolve();
+  assert.equal((await request).ok, false);
+  assert.equal(shellCalls, 0);
+});
+
 const saveInput = (target: import('../../src/ports').SaveTarget, text = 'saved') => ({
   operationId: 'save',
   documentId: 'document',

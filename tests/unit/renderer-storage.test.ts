@@ -7,6 +7,9 @@ it('renderer передаёт load/save/operation/clear через фиксир�
   const ref = { storageId: 'local', resourceId: 'resource' },
     key = { documentId: 'document', sessionId: 'session' };
   const api: DesktopApi = {
+    async activateLink() {
+      return { ok: true, value: null };
+    },
     async getAppInfo() {
       return { ok: true, value: { appVersion: '1' } };
     },

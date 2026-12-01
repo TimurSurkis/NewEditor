@@ -24,7 +24,8 @@ const unsupported = (
   error: { code: 'unsupported', message },
 });
 function visible(node: Nodes): string {
-  if (node.type === 'text' || node.type === 'inlineCode') return node.value;
+  if (node.type === 'text' || node.type === 'inlineCode')
+    return node.value.replace(/\r\n|\r/g, '\n');
   if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? '';
   if (node.type === 'break') return '\n';
   return 'children' in node ? node.children.map(visible).join('') : '';
@@ -80,13 +81,24 @@ function fragment(
       const map = mapText(parsed.text.slice(range.from, range.to), true);
       const a = map.boundaries.indexOf(start - range.from),
         b = map.boundaries.indexOf(end - range.from);
-      if (a < 0 || b < 0 || map.text !== node.value) return null;
+      if (a < 0 || b < 0 || map.text !== node.value.replace(/\r\n|\r/g, '\n')) return null;
       const value = map.text.slice(a, b);
       source += safeEdges(visualInsert(parsed.text, value, 'text'));
       text += value;
-    } else if (node.type === 'strong' || node.type === 'emphasis' || node.type === 'delete') {
+    } else if (
+      node.type === 'strong' ||
+      node.type === 'emphasis' ||
+      node.type === 'delete' ||
+      node.type === 'link' ||
+      node.type === 'linkReference'
+    ) {
       const inner = contentRange(node);
       if (!inner) return null;
+      if (
+        (node.type === 'link' || node.type === 'linkReference') &&
+        parsed.text[range.from] !== '['
+      )
+        return null;
       const part = fragment(parsed, node.children, start, end);
       if (!part) return null;
       if (part.source)
@@ -95,6 +107,21 @@ function fragment(
           part.source +
           parsed.text.slice(inner.to, range.to);
       text += part.visible;
+    } else if (node.type === 'inlineCode' && (start !== range.from || end !== range.to)) {
+      const bodyStart = visibleEdge(parsed, node, false),
+        bodyEnd = visibleEdge(parsed, node, true);
+      const map = mapText(parsed.text.slice(bodyStart, bodyEnd));
+      if (map.text !== node.value) return null;
+      const a = map.boundaries.indexOf(Math.max(bodyStart, start) - bodyStart),
+        b = map.boundaries.indexOf(Math.min(bodyEnd, end) - bodyStart);
+      if (a < 0 || b < 0) return null;
+      const value = map.text.slice(a, b);
+      let size = 1;
+      for (const match of value.matchAll(/`+/g)) size = Math.max(size, match[0].length + 1);
+      const marker = '`'.repeat(size),
+        padding = /^`|`$/.test(value) || (/^ .* $/.test(value) && /[^ ]/.test(value)) ? ' ' : '';
+      if (value) source += marker + padding + value + padding + marker;
+      text += value;
     } else if (
       ['inlineCode', 'link', 'linkReference', 'image', 'imageReference', 'break'].includes(
         node.type,
@@ -111,11 +138,12 @@ function fragment(
 function visibleBoundary(parsed: ParsedMarkdown, node: Nodes, at: number): boolean {
   return descendants(node).some((child) => {
     const range = sourceRange(child);
-    if (
-      child.type === 'inlineCode' &&
-      (at === visibleEdge(parsed, child, false) || at === visibleEdge(parsed, child, true))
-    )
-      return true;
+    if (child.type === 'inlineCode') {
+      const start = visibleEdge(parsed, child, false),
+        end = visibleEdge(parsed, child, true),
+        map = mapText(parsed.text.slice(start, end));
+      if (map.text === child.value && map.boundaries.includes(at - start)) return true;
+    }
     if (child.type === 'text' && range.from <= at && range.to >= at)
       return mapText(parsed.text.slice(range.from, range.to), true).boundaries.includes(
         at - range.from,
@@ -127,6 +155,100 @@ function visibleBoundary(parsed: ParsedMarkdown, node: Nodes, at: number): boole
       (range.from === at || range.to === at)
     );
   });
+}
+
+function planParagraphRange(
+  parsed: ParsedMarkdown,
+  selection: SourceSelection,
+  payload: string,
+  eol: string,
+): Result<MarkdownPlan, MarkdownCommandError> {
+  const from = Math.min(selection.anchor, selection.head),
+    to = Math.max(selection.anchor, selection.head);
+  const children = parsed.tree.children,
+    selected = children.filter(
+      (node) => sourceRange(node).from < to && sourceRange(node).to > from,
+    );
+  let start = from,
+    end = to,
+    index = children.findIndex((node) => sourceRange(node).from >= from),
+    before: Fragment = { source: '', visible: '' },
+    after: Fragment = { source: '', visible: '' };
+  if (index < 0) index = children.length;
+  if (from !== to) {
+    if (
+      selected.length < 2 ||
+      selected.some(
+        (node) =>
+          node.type !== 'paragraph' ||
+          !safeBlock(node) ||
+          /^:::[\w-]+/.test(parsed.text.slice(sourceRange(node).from)),
+      )
+    )
+      return unsupported();
+    const first = selected[0]!,
+      last = selected.at(-1)!;
+    if (
+      !('children' in first) ||
+      !('children' in last) ||
+      !visibleBoundary(parsed, first, from) ||
+      !visibleBoundary(parsed, last, to)
+    )
+      return unsupported();
+    const a = contentRange(first),
+      b = contentRange(last);
+    if (!a || !b) return unsupported();
+    const left = fragment(parsed, first.children, a.from, from),
+      right = fragment(parsed, last.children, to, b.to);
+    if (!left || !right) return unsupported();
+    before = left;
+    after = right;
+    start = sourceRange(first).from;
+    end = sourceRange(last).to;
+    index = children.indexOf(first);
+  } else if (
+    children.some((node) => sourceRange(node).from <= from && sourceRange(node).to >= from)
+  )
+    return unsupported();
+  const normalized = payload.replace(/\r\n|\r/g, '\n');
+  if (/\n{3,}/.test(normalized))
+    return unsupported('Три и более LF подряд требуют исходный режим; ввод сохранён');
+  const chunks = normalized.split('\n\n'),
+    sources = chunks.map((chunk) =>
+      chunk
+        .split('\n')
+        .map((line) => safeEdges(visualInsert(parsed.text, line, 'text')))
+        .join('  ' + eol),
+    );
+  sources[0] = before.source + sources[0]!;
+  const caret = start + sources.join(eol + eol).length;
+  sources[sources.length - 1] += after.source;
+  const insert = sources.join(eol + eol),
+    expected = chunks.map(
+      (chunk, i) =>
+        (i === 0 ? before.visible : '') + chunk + (i === chunks.length - 1 ? after.visible : ''),
+    );
+  const expectedNonempty = expected.filter((value) => value !== '');
+  const next = parseMarkdown(parsed.text.slice(0, start) + insert + parsed.text.slice(end));
+  const count = selected.length;
+  const actual = next.tree.children.slice(index, index + expectedNonempty.length);
+  const shape = (node: unknown) =>
+    JSON.stringify(node, (key, value: unknown) => (key === 'position' ? undefined : value));
+  if (
+    next.tree.children.length !== children.length - count + expectedNonempty.length ||
+    actual.some((node, i) => node.type !== 'paragraph' || visible(node) !== expectedNonempty[i]) ||
+    shape(next.tree.children.slice(0, index)) !== shape(children.slice(0, index)) ||
+    shape(next.tree.children.slice(index + expectedNonempty.length)) !==
+      shape(children.slice(index + count))
+  )
+    return unsupported('Результат диапазона неоднозначен; исходник не изменён');
+  return {
+    ok: true,
+    value: {
+      body: { changes: [{ from: start, to: end, insert }] },
+      selection: { anchor: caret, head: caret },
+    },
+  };
 }
 
 export function planParagraphEdit(
@@ -190,6 +312,8 @@ export function planParagraphEdit(
     (node) => sourceRange(node).from <= from && sourceRange(node).to >= to,
   );
   const block = parsed.tree.children[index];
+  if (!block && action.kind === 'insert-text')
+    return planParagraphRange(parsed, selection, action.text, lineEnding);
   if (
     !block ||
     !safeBlock(block) ||

@@ -4,6 +4,7 @@ import { descendants, markdownAction, parseMarkdown, sourceRange, visualInsert }
 import type { ParsedMarkdown } from './markdown';
 import { mapText } from './source-map';
 import { codeSourceMap } from './code-editing';
+import { planMixedInline } from './inline-editing';
 
 export type InlineStyle = 'strong' | 'emphasis' | 'strike' | 'code';
 export type BasicMarkdownAction =
@@ -68,9 +69,22 @@ export function markdownStyleState(
     (node) =>
       node.type === styles[style] && sourceRange(node).from < to && sourceRange(node).to > from,
   );
-  return nodes.some((node) => sourceRange(node).from <= from && sourceRange(node).to >= to)
+  const leaves = descendants(parsed.tree).filter(
+    (n) =>
+      (n.type === 'text' || (style === 'code' && n.type === 'inlineCode')) &&
+      sourceRange(n).from < to &&
+      sourceRange(n).to > from,
+  );
+  const covered = leaves.map((leaf) =>
+    nodes.some(
+      (node) =>
+        sourceRange(node).from <= Math.max(from, sourceRange(leaf).from) &&
+        sourceRange(node).to >= Math.min(to, sourceRange(leaf).to),
+    ),
+  );
+  return covered.length && covered.every(Boolean)
     ? true
-    : nodes.length
+    : covered.some(Boolean) || nodes.length
       ? 'mixed'
       : false;
 }
@@ -98,6 +112,62 @@ export function planBasicMarkdown(
   const block = all
     .filter((node) => ['paragraph', 'heading', 'tableCell'].includes(node.type) && contains(node))
     .at(-1);
+  if (!block && from !== to) {
+    if (action.kind === 'inline' && action.style === 'code') return rejected();
+    const blocks = all.filter(
+      (n) =>
+        ['paragraph', 'heading', 'tableCell'].includes(n.type) &&
+        sourceRange(n).from < to &&
+        sourceRange(n).to > from,
+    );
+    const parent = (node: (typeof all)[number]) =>
+      all.find(
+        (n) => 'children' in n && (n.children as readonly (typeof all)[number][]).includes(node),
+      );
+    if (
+      blocks.length < 2 ||
+      blocks.some((n) => parent(n) !== parent(blocks[0]!)) ||
+      all.some(
+        (n) =>
+          [
+            'code',
+            'html',
+            'definition',
+            'footnoteDefinition',
+            'footnoteReference',
+            'thematicBreak',
+          ].includes(n.type) && intersects(n),
+      )
+    )
+      return rejected();
+    const plans: MarkdownPlan[] = [];
+    for (const node of blocks) {
+      const leaves = descendants(node).filter((n) => n.type === 'text' || n.type === 'inlineCode');
+      if (!leaves.length) return rejected();
+      const a = Math.max(from, sourceRange(leaves[0]!).from),
+        b = Math.min(to, sourceRange(leaves.at(-1)!).to);
+      const planned = planBasicMarkdown(parsed, { anchor: a, head: b }, action);
+      if (!planned.ok) return planned;
+      plans.push(planned.value);
+    }
+    const changes = plans.flatMap((plan) => plan.body.changes).sort((a, b) => a.from - b.from);
+    if (changes.some((change, i) => i > 0 && changes[i - 1]!.to > change.from)) return rejected();
+    const offset = (at: number) =>
+      changes
+        .filter((change) => change.to <= at)
+        .reduce((sum, change) => sum + change.insert.length - (change.to - change.from), 0);
+    const a = plans[0]!.selection.anchor,
+      last = plans.at(-1)!.selection.head;
+    const b = last + offset(sourceRange(blocks.at(-1)!).from);
+    return {
+      ok: true,
+      value: {
+        body: { changes },
+        selection:
+          selection.anchor <= selection.head ? { anchor: a, head: b } : { anchor: b, head: a },
+      },
+    };
+  }
   if (
     !block ||
     all.some(
@@ -180,6 +250,19 @@ export function planBasicMarkdown(
       );
     });
   if (!visibleBoundary(from) || !visibleBoundary(to)) return rejected();
+  if (
+    action.style !== 'code' &&
+    (!action.enabled ||
+      markdownStyleState(parsed, selection, action.style) === 'mixed' ||
+      all.some(
+        (node) =>
+          ['strong', 'emphasis', 'delete', 'link', 'linkReference'].includes(node.type) &&
+          intersects(node) &&
+          (sourceRange(node).from < from && sourceRange(node).to > from) !==
+            (sourceRange(node).from < to && sourceRange(node).to > to),
+      ))
+  )
+    return planMixedInline(parsed, selection, action.style, action.enabled);
   if (
     all.some(
       (node) =>

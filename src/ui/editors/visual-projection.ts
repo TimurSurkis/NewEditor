@@ -1,4 +1,4 @@
-import { Schema } from 'prosemirror-model';
+import { Schema, Fragment, Slice } from 'prosemirror-model';
 import type { Mark, Node as PMNode, NodeSpec, TagParseRule } from 'prosemirror-model';
 import {
   descendants,
@@ -49,13 +49,28 @@ export const visualSchema = new Schema({
     },
     list_item: {
       ...block('li'),
-      attrs: { checked: { default: null }, from: { default: 0 } },
+      attrs: { checked: { default: null }, key: { default: 0 } },
+      parseDOM: [
+        {
+          tag: 'li',
+          getAttrs: (element) => {
+            const key = Number(element.getAttribute('data-list-key') ?? 0),
+              task = element.hasAttribute('data-task-item')
+                ? element.querySelector(':scope > span input[data-task-key]')
+                : null;
+            return {
+              key: Number.isSafeInteger(key) && key >= 0 ? key : 0,
+              checked: task ? task.hasAttribute('checked') : null,
+            };
+          },
+        },
+      ],
       toDOM: (node) =>
         node.attrs['checked'] === null
-          ? ['li', 0]
+          ? ['li', { 'data-list-key': node.attrs['key'] }, 0]
           : [
               'li',
-              { 'data-task-item': '' },
+              { 'data-task-item': '', 'data-list-key': node.attrs['key'] },
               [
                 'span',
                 { contenteditable: 'false' },
@@ -64,7 +79,7 @@ export const visualSchema = new Schema({
                   {
                     type: 'checkbox',
                     'aria-label': 'Задача',
-                    'data-task-from': node.attrs['from'],
+                    'data-task-key': node.attrs['key'],
                     ...(node.attrs['checked'] ? { checked: 'checked' } : {}),
                   },
                 ],
@@ -175,19 +190,19 @@ export const visualSchema = new Schema({
     strike: { parseDOM: [{ tag: 's' }], toDOM: () => ['s', 0] },
     code: { code: true, parseDOM: [{ tag: 'code' }], toDOM: () => ['code', 0] },
     link: {
-      attrs: { from: { default: 0 } },
+      attrs: { key: { default: 0 } },
       parseDOM: [
         {
           tag: 'span[data-markdown-link]',
           getAttrs: (element) => {
-            const from = Number(element.getAttribute('data-markdown-link'));
-            return Number.isSafeInteger(from) && from >= 0 ? { from } : false;
+            const key = Number(element.getAttribute('data-markdown-link'));
+            return Number.isSafeInteger(key) && key >= 0 ? { key } : false;
           },
         },
       ],
       toDOM: (mark) => [
         'span',
-        { 'data-markdown-link': mark.attrs['from'], title: 'Ссылка: открытие пока не подключено' },
+        { 'data-markdown-link': mark.attrs['key'], title: 'Ссылка: открытие отдельной кнопкой' },
         0,
       ],
     },
@@ -204,6 +219,7 @@ export interface Span {
   readonly editable: boolean;
 }
 export interface Projection {
+  readonly tasks: readonly number[];
   readonly parsed: ParsedMarkdown;
   readonly doc: PMNode;
   readonly spans: readonly Span[];
@@ -215,6 +231,8 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
         ? cached
         : parseMarkdown(text, revision),
     spans: Span[] = [];
+  let linkKey = 0;
+  const tasks: number[] = [];
   const make = (
     name: string,
     attrs: Record<string, unknown> | null = null,
@@ -237,17 +255,18 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     context: Span['context'],
   ): PMNode[] | null {
     const map = mapText(raw, context === 'text');
-    if (map.text !== value) return null;
+    const visible = value.replace(/\r\n|\r/g, '\n');
+    if (map.text !== visible) return null;
     spans.push({
       from,
       to: from + raw.length,
       pmFrom: at,
-      pmTo: at + value.length,
+      pmTo: at + visible.length,
       map,
       context,
       editable: true,
     });
-    return value ? [visualSchema.text(value, marks)] : [];
+    return visible ? [visualSchema.text(visible, marks)] : [];
   }
   function inline(nodes: readonly Nodes[], at: number, marks: Mark[] = []): PMNode[] {
     const result: PMNode[] = [];
@@ -281,7 +300,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           [...marks, visualSchema.marks['code']!.create()],
           'inlineCode',
         ) ?? [opaque(node, position, true)];
-      } else if (node.type === 'image') {
+      } else if (node.type === 'image' || node.type === 'imageReference') {
         const alt = imageAltRange(text, node) ?? range;
         spans.push({
           ...range,
@@ -315,7 +334,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           node.type === 'delete' ? 'strike' : node.type.startsWith('link') ? 'link' : node.type;
         created = inline(node.children, position, [
           ...marks,
-          visualSchema.marks[mark]!.create(mark === 'link' ? { from: range.from } : null),
+          visualSchema.marks[mark]!.create(mark === 'link' ? { key: linkKey++ } : null),
         ]);
       } else created = [opaque(node, position, true)];
       result.push(...created);
@@ -383,7 +402,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
           node.type === 'list'
             ? { start: node.start ?? 1 }
             : node.type === 'listItem'
-              ? { checked: node.checked ?? null, from: range.from }
+              ? { checked: node.checked ?? null, key: tasks.push(range.from) - 1 }
               : null;
         let children: PMNode[];
         if (node.type === 'table') {
@@ -558,7 +577,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     for (let i = 1; i < endings.length; i += 2)
       emptyParagraph(endings[i]!.index! + endings[i]![0].length);
   }
-  return { parsed, doc: visualSchema.nodes['doc']!.create(null, children), spans };
+  return { parsed, doc: visualSchema.nodes['doc']!.create(null, children), spans, tasks };
 }
 
 export function toSource(projection: Projection, position: number, bias = 1): number {
@@ -585,6 +604,80 @@ export function toSource(projection: Projection, position: number, bias = 1): nu
         nearest = source!;
       }
   return nearest;
+}
+
+export function incrementalProjection(
+  previous: Projection,
+  parsed: ParsedMarkdown,
+): Projection | null {
+  const update = parsed.incremental;
+  if (!update || update.baseRevision !== previous.parsed.sourceRevision) return null;
+  const { from, to, insert } = update.change;
+  const span = previous.spans.find(
+    (span) =>
+      span.editable && span.context === 'text' && span.map && span.from <= from && span.to >= to,
+  );
+  if (!span?.map) return null;
+  const a = span.map.boundaries.indexOf(from - span.from),
+    b = span.map.boundaries.indexOf(to - span.from);
+  if (a < 0 || b < 0) return null;
+  const visible = mapText(insert, true).text,
+    pmFrom = span.pmFrom + a,
+    pmTo = span.pmFrom + b;
+  const sourceDelta = insert.length - (to - from),
+    pmDelta = visible.length - (pmTo - pmFrom);
+  const marks = previous.doc.nodeAt(span.pmFrom)?.marks ?? [];
+  let doc = previous.doc.replace(
+    pmFrom,
+    pmTo,
+    new Slice(visible ? Fragment.from(visualSchema.text(visible, marks)) : Fragment.empty, 0, 0),
+  );
+  const shift = (value: unknown) =>
+    typeof value === 'number' && value >= to ? value + sourceDelta : value;
+  function attributes(node: PMNode): PMNode {
+    const mappedMarks = node.marks;
+    const attrs = { ...node.attrs };
+    for (const key of ['from', 'to']) if (key in attrs) attrs[key] = shift(attrs[key]);
+    const changedAttrs = Object.keys(attrs).some((key) => attrs[key] !== node.attrs[key]);
+    let childrenChanged = false;
+    const children: PMNode[] = [];
+    node.forEach((child) => {
+      const mapped = attributes(child);
+      childrenChanged ||= mapped !== child;
+      children.push(mapped);
+    });
+    const changedMarks = mappedMarks.some((mark, i) => mark !== node.marks[i]);
+    if (!childrenChanged && !changedAttrs && !changedMarks) return node;
+    if (node.isText) return node.mark(mappedMarks);
+    return node.type.create(
+      attrs,
+      childrenChanged ? Fragment.from(children) : node.content,
+      mappedMarks,
+    );
+  }
+  doc = attributes(doc);
+  const spans = previous.spans.map((item) => {
+    if (item === span)
+      return {
+        ...item,
+        to: item.to + sourceDelta,
+        pmTo: item.pmTo + pmDelta,
+        map: mapText(parsed.text.slice(item.from, item.to + sourceDelta), true),
+      };
+    return {
+      ...item,
+      from: item.from >= to ? item.from + sourceDelta : item.from,
+      to: item.to > from ? item.to + sourceDelta : item.to,
+      pmFrom: item.pmFrom >= pmTo ? item.pmFrom + pmDelta : item.pmFrom,
+      pmTo: item.pmTo > pmFrom ? item.pmTo + pmDelta : item.pmTo,
+    };
+  });
+  return {
+    parsed,
+    doc,
+    spans,
+    tasks: previous.tasks.map((from) => (from >= to ? from + sourceDelta : from)),
+  };
 }
 export function toVisual(projection: Projection, position: number): number {
   const span = projection.spans.find((item) => item.from <= position && item.to >= position);

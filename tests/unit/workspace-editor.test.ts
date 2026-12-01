@@ -1,11 +1,16 @@
 import { expect, it } from 'vitest';
 import { WorkspaceEditor } from '../../src/ui/editors/workspace-editor';
+import { parseMarkdown } from '../../src/formats';
+import type { ParsedMarkdown } from '../../src/formats';
 import type { EditorFactory, EditorFrame, EditorHost } from '../../src/ui/editors/contracts';
 import type { CommandError } from '../../src/application';
 import type { DocumentFormat, Result } from '../../src/core';
 import { deferred, setup, transaction, value } from '../support/documents';
 
-function fixture(format: DocumentFormat = 'txt') {
+function fixture(
+  format: DocumentFormat = 'txt',
+  preparer?: ConstructorParameters<typeof WorkspaceEditor>[3],
+) {
   const memory = setup(),
     id = memory.app.create(format);
   let host!: EditorHost, frame!: EditorFrame;
@@ -29,7 +34,7 @@ function fixture(format: DocumentFormat = 'txt') {
     },
   };
   const visual = { ...factory, mode: 'visual' as const };
-  const editor = new WorkspaceEditor(memory.app, factory, visual);
+  const editor = new WorkspaceEditor(memory.app, factory, visual, preparer);
   editor.synchronize([id], id);
   editor.mount(id, {} as HTMLElement);
   const type = (text: string) => {
@@ -72,6 +77,66 @@ it('общие undo/redo, выделение и история сохраняю�
   expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('A😀');
   await f.editor.selectAll(f.id);
   expect(f.editor.getSnapshot(f.id).selection).toEqual({ anchor: 0, head: 3 });
+  f.editor.destroy();
+});
+it.each(['cancel', 'edit', 'aba'] as const)(
+  'worker: %s не подключает устаревший результат',
+  async (kind) => {
+    const started = deferred<void>(),
+      result = deferred<ParsedMarkdown>();
+    let input = '',
+      revision = 0,
+      cancelled = false;
+    const f = fixture('markdown', (text, sourceRevision) => {
+      input = text;
+      revision = sourceRevision;
+      started.resolve();
+      return {
+        result: result.promise,
+        cancel: () => {
+          cancelled = true;
+        },
+      };
+    });
+    value(f.type('old'));
+    const switching = f.editor.switchMode(f.id, 'visual');
+    await started.promise;
+    expect(f.editor.getSnapshot(f.id).preparing).toBe(true);
+    if (kind === 'cancel') f.editor.cancelPreparation(f.id);
+    if (kind === 'edit') value(f.type('new'));
+    if (kind === 'aba') {
+      f.editor.synchronize([f.id], null);
+      f.editor.synchronize([f.id], f.id);
+    }
+    result.resolve(parseMarkdown(input, revision));
+    await switching;
+    expect(f.editor.getSnapshot(f.id).mode).toBe('source');
+    expect(f.editor.getSnapshot(f.id).preparing).toBe(false);
+    expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe(kind === 'edit' ? 'oldnew' : 'old');
+    if (kind !== 'edit') expect(cancelled).toBe(true);
+    f.editor.destroy();
+  },
+);
+
+it('link-dialog: устаревшая ревизия/ABA сохраняет параметры, не применяет команду', async () => {
+  const f = fixture('markdown');
+  value(f.type('old'));
+  f.host().selectionChanged({ anchor: 0, head: 3 });
+  const dialog = (await f.editor.prepareLinkDialog(f.id))!;
+  value(f.type('new'));
+  await f.editor.history(f.id);
+  expect(
+    await f.editor.submitLinkDialog(dialog, { kind: 'set-link', url: 'https://example.test/' }),
+  ).toBe(false);
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('old');
+  expect(dialog.label).toBe('old');
+  const fresh = (await f.editor.prepareLinkDialog(f.id))!;
+  f.editor.synchronize([f.id], null);
+  f.editor.synchronize([f.id], f.id);
+  expect(
+    await f.editor.submitLinkDialog(fresh, { kind: 'set-link', url: 'https://example.test/' }),
+  ).toBe(false);
+  expect(f.app.getSnapshot(f.id)?.edit.document.text).toBe('old');
   f.editor.destroy();
 });
 

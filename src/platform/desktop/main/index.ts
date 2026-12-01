@@ -1,7 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import type { PortError } from '../../../ports';
 import { channels, closeRequested, resourceNotification } from '../shared/contracts';
 import type { DesktopIpcMap } from '../shared/contracts';
@@ -132,6 +132,30 @@ async function createWindow(): Promise<void> {
           },
           (notification) => {
             if (!next.isDestroyed()) next.webContents.send(resourceNotification, notification);
+          },
+          {
+            async confirmExternal(url) {
+              const answer = await dialog.showMessageBox(next, {
+                type: 'question',
+                message: 'Открыть ссылку во внешнем браузере?',
+                detail: url,
+                buttons: ['Открыть', 'Отмена'],
+                defaultId: 1,
+                cancelId: 1,
+                noLink: true,
+              });
+              return answer.response === 0;
+            },
+            openExternal: (url) => shell.openExternal(url),
+            async pickLinked(defaultPath) {
+              const selected = await dialog.showOpenDialog(next, {
+                title: 'Открыть документ по ссылке',
+                ...(defaultPath ? { defaultPath } : {}),
+                properties: ['openFile'],
+                filters: [{ name: 'Текст и Markdown', extensions: ['txt', 'md', 'markdown'] }],
+              });
+              return selected.canceled ? null : selected.filePaths;
+            },
           },
         )
       : null;
@@ -273,6 +297,7 @@ async function createWindow(): Promise<void> {
         if (channel === channels.unwatchResource) return files.unwatchResource(input);
         if (channel === channels.refreshResources) return files.refreshResources(input);
         if (channel === channels.pickOpen) return files.pickOpen(input);
+        if (channel === channels.activateLink) return files.activateLink(input);
         if (channel === channels.loadDocument) return files.loadDocument(input);
         if (channel === channels.pickSave) return files.pickSave(input);
         if (channel === channels.saveDocument) return files.saveDocument(input);

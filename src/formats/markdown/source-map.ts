@@ -6,6 +6,27 @@ export interface TextMap {
 }
 
 export function mapText(raw: string, decode = false): TextMap {
+  if (!decode) {
+    const text = raw.replace(/\r\n|\r/g, '\n');
+    const boundaries: (number | null)[] = new Array(text.length + 1);
+    boundaries[0] = 0;
+    let visible = 0;
+    for (let source = 0; source < raw.length;) {
+      const code = raw.charCodeAt(source);
+      if (code === 13 && raw.charCodeAt(source + 1) === 10) source += 2;
+      else if (
+        code >= 0xd800 &&
+        code <= 0xdbff &&
+        raw.charCodeAt(source + 1) >= 0xdc00 &&
+        raw.charCodeAt(source + 1) <= 0xdfff
+      ) {
+        boundaries[++visible] = null;
+        source += 2;
+      } else source++;
+      boundaries[++visible] = source;
+    }
+    return { text, boundaries };
+  }
   let text = '';
   const boundaries: (number | null)[] = [0];
   for (let i = 0; i < raw.length;) {
@@ -37,12 +58,25 @@ export function mapText(raw: string, decode = false): TextMap {
 export function sourceToText(map: TextMap, position: number): number {
   let nearest = 0,
     distance = Infinity;
-  for (let i = 0; i < map.boundaries.length; i++) {
-    const source = map.boundaries[i];
-    if (source !== null && source !== undefined && Math.abs(source - position) < distance) {
-      nearest = i;
-      distance = Math.abs(source - position);
+  let low = 0,
+    high = map.boundaries.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >>> 1;
+    let at = middle;
+    while (at >= low && map.boundaries[at] == null) at--;
+    if (at < low) {
+      low = middle + 1;
+      continue;
     }
+    const source = map.boundaries[at]!;
+    const delta = Math.abs(source - position);
+    if (delta < distance || (delta === distance && at < nearest)) {
+      nearest = at;
+      distance = delta;
+    }
+    if (source === position) return at;
+    if (source < position) low = middle + 1;
+    else high = at - 1;
   }
   return nearest;
 }

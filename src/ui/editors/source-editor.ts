@@ -4,12 +4,18 @@ import { defaultKeymap } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { preferredLineEnding } from '../../core';
 import { mapText, sourceToText } from '../../formats';
+import type { TextMap } from '../../formats';
 import type { TextChange } from '../../core';
 import type { EditorFactory, EditorFrame, EditorHost, EditorInstance } from './contracts';
 import { edit, textDifference } from './transaction';
 import { Composition } from './composition';
 
 class SourceEditor implements EditorInstance {
+  private cachedMap: { text: string; map: TextMap } | null = null;
+  private sourceMap(text: string): TextMap {
+    if (this.cachedMap?.text !== text) this.cachedMap = { text, map: mapText(text) };
+    return this.cachedMap.map;
+  }
   private frame: EditorFrame;
   private readonly view: EditorView;
   private readonly composition: Composition;
@@ -24,7 +30,7 @@ class SourceEditor implements EditorInstance {
   ) {
     this.frame = initial;
     this.composition = new Composition(host);
-    const initialMap = mapText(initial.state.document.text);
+    const initialMap = this.sourceMap(initial.state.document.text);
     this.view = new EditorView({
       parent: element,
       state: EditorState.create({
@@ -82,7 +88,7 @@ class SourceEditor implements EditorInstance {
           }
           if (!transaction.docChanged) {
             view.update([transaction]);
-            const map = mapText(this.frame.state.document.text),
+            const map = this.sourceMap(this.frame.state.document.text),
               selected = transaction.state.selection.main;
             const anchor = map.boundaries[selected.anchor],
               head = map.boundaries[selected.head];
@@ -92,7 +98,7 @@ class SourceEditor implements EditorInstance {
             }
             continue;
           }
-          const map = mapText(this.frame.state.document.text),
+          const map = this.sourceMap(this.frame.state.document.text),
             changes: TextChange[] = [];
           let invalid = false;
           transaction.changes.iterChanges((from, to, _newFrom, _newTo, inserted) => {
@@ -136,7 +142,7 @@ class SourceEditor implements EditorInstance {
     let text = frame.state.document.text;
     for (const change of [...changes].reverse())
       text = text.slice(0, change.from) + change.insert + text.slice(change.to);
-    const map = mapText(text);
+    const map = this.sourceMap(text);
     return edit(
       frame,
       changes,
@@ -148,7 +154,7 @@ class SourceEditor implements EditorInstance {
     this.endPending = false;
     if (this.ended || !this.composition.active || !this.composition.base) return;
     const base = this.composition.base,
-      map = mapText(base.state.document.text);
+      map = this.sourceMap(base.state.document.text);
     const difference = textDifference(map.text, this.view.state.doc.toString());
     if (!difference) {
       this.composition.end({ ok: true, value: undefined }, '');
@@ -182,7 +188,7 @@ class SourceEditor implements EditorInstance {
   render(frame: EditorFrame): void {
     this.frame = frame;
     if (this.composition.active || this.composition.error) return;
-    const map = mapText(frame.state.document.text);
+    const map = this.sourceMap(frame.state.document.text);
     this.view.update([
       this.view.state.update({
         ...(this.view.state.doc.toString() !== map.text

@@ -42,7 +42,7 @@ export interface WorkspaceApplication {
   subscribe(listener: () => void): () => void;
   create(format: DocumentFormat): Promise<void>;
   select(id: string): Promise<void>;
-  open(): Promise<void>;
+  open(selected?: OpenDialogResult): Promise<void>;
   close(id: string): Promise<void>;
   closeAll(): Promise<boolean>;
   save(id: string, saveAs?: boolean): Promise<SaveResult | null>;
@@ -272,14 +272,14 @@ export function createWorkspaceApplication(
       )
         publish({ activeId: id });
     },
-    open() {
+    open(selected) {
       if (!live || snapshot.ending) return Promise.resolve();
       if (opening) return opening;
       opening = Promise.resolve().then(async () => {
         try {
           if (!live) return;
           if (beforeLeave && !(await leave(snapshot.activeId))) return;
-          const picked = await pickOpen();
+          const picked = selected ? { ok: true as const, value: selected } : await pickOpen();
           if (!live) return;
           if (!picked.ok) {
             issue(picked.error.message);

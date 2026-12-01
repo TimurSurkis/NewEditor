@@ -30,6 +30,21 @@ const workspace = createWorkspaceApplication(
   },
   storage.events ?? undefined,
 );
+editor.setLinkOpener(async (id, url) => {
+  const document = documents.getSnapshot(id)?.edit.document;
+  if (!document) return;
+  const result = await window.desktop.activateLink({ owner: document.location, url });
+  if (!result.ok) {
+    editor.report(id, result.error.message);
+    return;
+  }
+  if (result.value) {
+    await workspace.open(result.value);
+    const hash = url.indexOf('#');
+    const target = workspace.getSnapshot().activeId;
+    if (hash >= 0 && target) editor.jumpToFragment(target, url.slice(hash));
+  }
+});
 const synchronize = () => {
   const state = workspace.getSnapshot();
   editor.synchronize(

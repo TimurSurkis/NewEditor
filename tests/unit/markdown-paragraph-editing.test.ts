@@ -173,18 +173,44 @@ it('одна structural-команда — одна общая undo/redo, отк
   value(app.redo(id));
   expect(app.getSnapshot(id)!.edit.document.text).toBe('alpha\n\nbeta');
 });
+it('замена через несколько абзацев и empty-document paste сохраняют смысл/соседей', () => {
+  expect(
+    run(
+      'alpha\n\nbeta\n\nTail.',
+      { select: 'pha\n\nbe' },
+      { kind: 'insert-text', text: 'X\nY\n\nZ' },
+    ).text,
+  ).toBe('alX  \nY\n\nZta\n\nTail.');
+  expect(
+    run('alpha\n\nbeta\n\nTail.', { select: 'pha\n\nbe' }, { kind: 'insert-text', text: '' }).text,
+  ).toBe('alta\n\nTail.');
+  expect(run('one\n\ntwo', { select: 'one\n\ntwo' }, { kind: 'insert-text', text: '' }).text).toBe(
+    '',
+  );
+  expect(run('', { select: '' }, { kind: 'insert-text', text: '*a*\nb\n\nc' }).text).toBe(
+    '\\*a\\*  \nb\n\nc',
+  );
+});
 it.each([
   ['<b>raw</b> text', { caretAfter: 'raw' }],
   ['text[^a]\n\n[^a]: footnote', { caretAfter: 'te' }],
   ['- alphabeta', { caretAfter: 'alpha' }],
   ['> alphabeta', { caretAfter: 'alpha' }],
-  ['[alphabeta][Ref]\n\n[Ref]: /x', { caretAfter: 'alpha' }],
-  ['`alphabeta`', { caretAfter: 'alpha' }],
   ['A &amp; B', { caretAfter: '&a' }],
 ] as const)('unsupported не меняет состояние: %s', (text, selected) => {
   expect(
     planParagraphEdit(parseMarkdown(text), selection(text, selected), { kind: 'split-block' }),
   ).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+});
+it.each([
+  ['[alphabeta][Ref]\n\n[Ref]: /x', '[alpha][Ref]\n\n[beta][Ref]\n\n[Ref]: /x'],
+  [
+    '[alphabeta](https://example.test/ "T")',
+    '[alpha](https://example.test/ "T")\n\n[beta](https://example.test/ "T")',
+  ],
+  ['`alphabeta`', '`alpha`\n\n`beta`'],
+])('split сохраняет link/reference/inline-code: %s', (text, expected) => {
+  expect(run(text!, { caretAfter: 'alpha' }, { kind: 'split-block' }).text).toBe(expected);
 });
 it('половина Unicode/CRLF, непарный surrogate payload и multi-block range отвергаются', () => {
   for (const [text, anchor, head] of [

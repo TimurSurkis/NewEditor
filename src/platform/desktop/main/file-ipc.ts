@@ -1,4 +1,5 @@
-import { basename } from 'node:path';
+import { basename, dirname, resolve, extname } from 'node:path';
+import { classifyMarkdownUrl } from '../../../formats';
 import type { Result, StorageRef } from '../../../core';
 import type {
   CloseDecision,
@@ -21,6 +22,11 @@ export interface FileDialogs {
   ): Promise<string | null>;
   confirmOverwrite(displayName: string): Promise<boolean>;
   confirmClose(displayName: string): Promise<CloseDecision>;
+}
+export interface LinkDialogs {
+  confirmExternal(url: string): Promise<boolean>;
+  openExternal(url: string): Promise<void>;
+  pickLinked(defaultPath: string | null): Promise<readonly string[] | null>;
 }
 function ref(value: unknown): StorageRef {
   const data = fields(value, ['storageId', 'resourceId']);
@@ -48,6 +54,7 @@ export function createFileIpc(
   pickPaths: () => Promise<readonly string[] | null>,
   dialogs?: FileDialogs,
   notify?: (notification: ResourceNotification) => void,
+  links?: LinkDialogs,
 ) {
   let active = true;
   const watches = new Map<string, { stop: (() => void) | null }>();
@@ -59,7 +66,78 @@ export function createFileIpc(
   };
   let picking: Promise<Result<OpenDialogResult | null, PortError>> | null = null;
   const denied = () => localFailure('permission-denied', 'Окно документа закрыто');
+  const registerPaths = async (
+    paths: readonly string[] | null,
+  ): Promise<Result<OpenDialogResult | null, PortError>> => {
+    if (!active) return denied();
+    if (paths === null) return { ok: true, value: null };
+    const documents: { ref: StorageRef; displayName: string }[] = [],
+      errors: { displayName: string; error: PortError }[] = [];
+    for (const path of paths) {
+      if (!active) return denied();
+      const registered = await client.registerPath(path, 'open');
+      if (!active) return denied();
+      if (registered.ok) documents.push({ ref: registered.value, displayName: basename(path) });
+      else errors.push({ displayName: basename(path), error: registered.error });
+    }
+    return { ok: true, value: { documents, errors } };
+  };
+  let activating = false;
   return {
+    async activateLink(input: unknown): Promise<Result<OpenDialogResult | null, PortError>> {
+      if (!active) return denied();
+      if (!links) return localFailure('unsupported', 'Открытие ссылок не подключено');
+      if (activating) return localFailure('busy', 'Подтверждение ссылки уже открыто');
+      let owner: StorageRef | null, url: string;
+      try {
+        const data = fields(input, ['owner', 'url']);
+        owner = data['owner'] === null ? null : ref(data['owner']);
+        url = nonempty(data['url']);
+        if (url.length > 16384) throw new Error('URL');
+      } catch {
+        return localFailure('invalid-input', 'Некорректный запрос ссылки');
+      }
+      const target = classifyMarkdownUrl(url);
+      if (!target || target.kind === 'fragment')
+        return localFailure('unsupported', 'Этот адрес нельзя открыть');
+      activating = true;
+      try {
+        const described = owner ? await client.describeResource(owner) : null;
+        if (described && !described.ok) return described;
+        if (!active) return denied();
+        if (target.kind === 'external') {
+          const parsed = new URL(url);
+          if (
+            !['http:', 'https:'].includes(parsed.protocol) ||
+            !parsed.hostname ||
+            parsed.username ||
+            parsed.password
+          )
+            return localFailure('invalid-input', 'Недопустимый внешний адрес');
+          if (!(await links.confirmExternal(parsed.href))) return { ok: true, value: null };
+          if (!active) return denied();
+          if (owner) {
+            const check = await client.describeResource(owner);
+            if (!check.ok) return check;
+          }
+          if (!active) return denied();
+          await links.openExternal(parsed.href);
+          return { ok: true, value: null };
+        }
+        const path = target.value.split('#')[0]!;
+        if (!['.txt', '.md', '.markdown'].includes(extname(path).toLowerCase()))
+          return localFailure('unsupported', 'Открываются только TXT и Markdown');
+        const suggestion = described?.ok
+          ? resolve(dirname(described.value.path), path.replace(/\\/g, '/'))
+          : null;
+        const selected = await links.pickLinked(suggestion);
+        return await registerPaths(selected);
+      } catch {
+        return localFailure('io-error', 'Не удалось открыть ссылку');
+      } finally {
+        activating = false;
+      }
+    },
     async watchResource(input: unknown): Promise<Result<null, PortError>> {
       if (!active) return denied();
       if (!notify) return localFailure('unsupported', 'Наблюдение не подключено');
@@ -245,18 +323,7 @@ export function createFileIpc(
           if (!active) return denied();
           const paths = await pickPaths();
           if (!active) return denied();
-          if (paths === null) return { ok: true, value: null };
-          const documents: { ref: StorageRef; displayName: string }[] = [],
-            errors: { displayName: string; error: PortError }[] = [];
-          for (const path of paths) {
-            if (!active) return denied();
-            const registered = await client.registerPath(path, 'open');
-            if (!active) return denied();
-            const displayName = basename(path);
-            if (registered.ok) documents.push({ ref: registered.value, displayName });
-            else errors.push({ displayName, error: registered.error });
-          }
-          return { ok: true, value: { documents, errors } };
+          return await registerPaths(paths);
         } catch {
           return localFailure('io-error', 'Не удалось выбрать документы');
         } finally {

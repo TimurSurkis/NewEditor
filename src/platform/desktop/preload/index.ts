@@ -19,6 +19,7 @@ async function request<T>(
 }
 
 const desktop: DesktopApi = {
+  activateLink: (input) => request(channels.activateLink, input),
   getAppInfo: () => request(channels.appInfo),
   getStorageHealth: () => request(channels.storageHealth),
   pickOpen: () => request(channels.pickOpen),

@@ -1,20 +1,23 @@
-import { EditorState, TextSelection, NodeSelection } from 'prosemirror-state';
+import { EditorState, TextSelection, NodeSelection, AllSelection } from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
 import {
   planCodeEdit,
+  planParagraphEdit,
+  parseMarkdown,
+  planLinkEdit,
   planContainerEdit,
   planTableEdit,
-  tableContext,
   visualInsert,
 } from '../../formats';
 import type { StructuralAction } from '../../formats';
 import type { CommandError } from '../../application';
 import type { Result, TextChange } from '../../core';
+import { preferredLineEnding } from '../../core';
 import type { EditorFactory, EditorFrame, EditorHost, EditorInstance } from './contracts';
 import { Composition } from './composition';
 import { boundedSelection, edit } from './transaction';
-import { toSource, toVisual, visualProjection } from './visual-projection';
+import { toSource, toVisual, visualProjection, incrementalProjection } from './visual-projection';
 import type { Projection } from './visual-projection';
 
 class VisualEditor implements EditorInstance {
@@ -61,6 +64,17 @@ class VisualEditor implements EditorInstance {
         return true;
       },
       handleKeyDown: (_view, event) => {
+        if (
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
+          (event.key.toLowerCase() === 'a' || event.code === 'KeyA')
+        ) {
+          if (!this.composition.active && !this.composition.error)
+            this.view.dispatch(
+              this.view.state.tr.setSelection(new AllSelection(this.view.state.doc)),
+            );
+          return true;
+        }
         if (
           (event.ctrlKey || event.metaKey) &&
           !event.altKey &&
@@ -111,20 +125,31 @@ class VisualEditor implements EditorInstance {
           !event.isComposing &&
           ['Backspace', 'Delete'].includes(event.key) &&
           selection instanceof NodeSelection &&
-          selection.node.type.name === 'rule'
+          ['rule', 'image'].includes(selection.node.type.name)
         ) {
           const at = toSource(this.projection, selection.from);
-          const plan = planCodeEdit(
-            this.projection.parsed,
-            { anchor: at, head: at },
-            { kind: 'thematic-break-remove' },
-          );
+          const sourceSelection = { anchor: at, head: at };
+          const plan =
+            selection.node.type.name === 'image'
+              ? planLinkEdit(this.projection.parsed, sourceSelection, { kind: 'remove-image' })
+              : planCodeEdit(this.projection.parsed, sourceSelection, {
+                  kind: 'thematic-break-remove',
+                });
           if (plan.ok) {
             const tx = edit(this.frame, plan.value.body.changes, plan.value.selection, null);
             const result = tx.ok ? this.host.dispatch(tx.value) : tx;
             if (result.ok) this.render(result.value);
             else this.host.reportError(result.error, null);
           } else this.host.reportError({ ...plan.error, retryable: false }, null);
+          return true;
+        }
+        if (
+          !this.composition.active &&
+          !event.isComposing &&
+          !selection.empty &&
+          ['Backspace', 'Delete'].includes(event.key)
+        ) {
+          this.replace(selection.from, selection.to, '');
           return true;
         }
         if (
@@ -181,12 +206,45 @@ class VisualEditor implements EditorInstance {
           return true;
         },
         cut: (_view, event) => {
+          if (this.composition.error) {
+            event.preventDefault();
+            return true;
+          }
+          if (this.composition.active) {
+            event.preventDefault();
+            return true;
+          }
           const selection = this.view.state.selection;
           let opaque = false;
           this.view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
             if (node.type.name.startsWith('opaque')) opaque = true;
           });
-          if (!opaque && !this.composition.error) return false;
+          if (!opaque && !this.composition.error) {
+            if (
+              selection.from === 0 &&
+              selection.to === this.view.state.doc.content.size &&
+              event.clipboardData
+            ) {
+              event.preventDefault();
+              event.clipboardData.setData(
+                'text/plain',
+                this.view.state.doc.textBetween(
+                  0,
+                  this.view.state.doc.content.size,
+                  '\n\n',
+                  (node) =>
+                    node.type.name === 'image'
+                      ? String(node.attrs['alt'] ?? '')
+                      : node.type.name === 'rule'
+                        ? '---'
+                        : '',
+                ),
+              );
+              this.replace(selection.from, selection.to, '');
+              return true;
+            }
+            return false;
+          }
           event.preventDefault();
           this.host.reportError(
             {
@@ -224,6 +282,17 @@ class VisualEditor implements EditorInstance {
         beforeinput: (_view, event) => {
           if (this.composition.error) {
             event.preventDefault();
+            return true;
+          }
+          if (
+            event instanceof InputEvent &&
+            event.inputType.startsWith('delete') &&
+            !event.isComposing &&
+            !this.composition.active &&
+            !this.view.state.selection.empty
+          ) {
+            event.preventDefault();
+            this.replace(this.view.state.selection.from, this.view.state.selection.to, '');
             return true;
           }
           if (
@@ -285,10 +354,11 @@ class VisualEditor implements EditorInstance {
         },
         click: (_view, event) => {
           const target = event.target;
-          if (target instanceof HTMLInputElement && target.dataset['taskFrom']) {
+          if (target instanceof HTMLInputElement && target.dataset['taskKey'] !== undefined) {
             event.preventDefault();
             if (this.composition.active || this.composition.error) return true;
-            const from = Number(target.dataset['taskFrom']);
+            const from = this.projection.tasks[Number(target.dataset['taskKey'])];
+            if (from === undefined) return true;
             const plan = planContainerEdit(
               this.projection.parsed,
               { anchor: from, head: from },
@@ -327,22 +397,25 @@ class VisualEditor implements EditorInstance {
           }
         } else {
           this.view.updateState(this.view.state.apply(transaction));
-          const selected = boundedSelection(this.frame.state.document.text, {
-            anchor: toSource(
-              this.projection,
-              transaction.selection.anchor,
-              transaction.selection.anchor <= transaction.selection.head ? 1 : -1,
-            ),
-            head: toSource(
-              this.projection,
-              transaction.selection.head,
-              transaction.selection.empty
-                ? 1
-                : transaction.selection.anchor <= transaction.selection.head
-                  ? -1
-                  : 1,
-            ),
-          });
+          const selected =
+            transaction.selection instanceof AllSelection
+              ? { anchor: 0, head: this.frame.state.document.text.length }
+              : boundedSelection(this.frame.state.document.text, {
+                  anchor: toSource(
+                    this.projection,
+                    transaction.selection.anchor,
+                    transaction.selection.anchor <= transaction.selection.head ? 1 : -1,
+                  ),
+                  head: toSource(
+                    this.projection,
+                    transaction.selection.head,
+                    transaction.selection.empty
+                      ? 1
+                      : transaction.selection.anchor <= transaction.selection.head
+                        ? -1
+                        : 1,
+                  ),
+                });
           this.frame = { ...this.frame, selection: selected };
           host.selectionChanged(selected);
         }
@@ -465,6 +538,30 @@ class VisualEditor implements EditorInstance {
     TextChange & { readonly selection?: { readonly anchor: number; readonly head: number } },
     CommandError
   > {
+    if (from === 0 && to === projection.doc.content.size) {
+      let protectedNode = false;
+      projection.doc.descendants((node) => {
+        if (node.type.name.startsWith('opaque')) protectedNode = true;
+      });
+      if (!protectedNode) {
+        const plan = planParagraphEdit(
+          parseMarkdown(''),
+          { anchor: 0, head: 0 },
+          { kind: 'insert-text', text: inserted },
+          preferredLineEnding(projection.parsed.text),
+        );
+        if (!plan.ok) return { ok: false, error: { ...plan.error, retryable: false } };
+        return {
+          ok: true,
+          value: {
+            from: 0,
+            to: projection.parsed.text.length,
+            insert: plan.value.body.changes[0]?.insert ?? '',
+            selection: plan.value.selection,
+          },
+        };
+      }
+    }
     const selection = {
       anchor: toSource(projection, from, 1),
       head: toSource(projection, to, from === to ? 1 : -1),
@@ -491,7 +588,7 @@ class VisualEditor implements EditorInstance {
         },
       };
     }
-    if (tableContext(projection.parsed, selection)) {
+    if (projection.doc.resolve(from).parent.type.name === 'table_cell') {
       const plan = planTableEdit(projection.parsed, selection, {
         kind: 'replace-text',
         insert: inserted,
@@ -514,7 +611,18 @@ class VisualEditor implements EditorInstance {
         item.map?.boundaries[from - item.pmFrom] != null &&
         item.map.boundaries[to - item.pmFrom] != null,
     );
-    if (!span || !span.map || (span.context === 'inlineCode' && inserted.includes('`')))
+    if (!span || !span.map || (span.context === 'inlineCode' && inserted.includes('`'))) {
+      if (!span) {
+        const plan = planContainerEdit(projection.parsed, selection, {
+          kind: 'insert-text',
+          text: inserted,
+        });
+        if (plan.ok && plan.value.body.changes.length === 1)
+          return {
+            ok: true,
+            value: { ...plan.value.body.changes[0]!, selection: plan.value.selection },
+          };
+      }
       return {
         ok: false,
         error: {
@@ -523,6 +631,7 @@ class VisualEditor implements EditorInstance {
           retryable: false,
         },
       };
+    }
     return {
       ok: true,
       value: {
@@ -609,11 +718,13 @@ class VisualEditor implements EditorInstance {
       frame.state.document.sourceRevision !== this.projection.parsed.sourceRevision ||
       frame.state.document.text !== this.projection.parsed.text
     )
-      this.projection = visualProjection(
-        frame.state.document.text,
-        frame.state.document.sourceRevision,
-        frame.markdown,
-      );
+      this.projection =
+        (frame.markdown && incrementalProjection(this.projection, frame.markdown)) ||
+        visualProjection(
+          frame.state.document.text,
+          frame.state.document.sourceRevision,
+          frame.markdown,
+        );
     const anchor = toVisual(this.projection, frame.selection.anchor),
       head = toVisual(this.projection, frame.selection.head);
     const atom = this.projection.spans.find(
@@ -623,12 +734,18 @@ class VisualEditor implements EditorInstance {
         span.to >= Math.max(frame.selection.anchor, frame.selection.head) &&
         NodeSelection.isSelectable(this.projection.doc.nodeAt(span.pmFrom)!),
     );
-    const selection = atom
-      ? NodeSelection.create(this.projection.doc, atom.pmFrom)
-      : TextSelection.between(
-          this.projection.doc.resolve(anchor),
-          this.projection.doc.resolve(head),
-        );
+    const all =
+      frame.selection.anchor !== frame.selection.head &&
+      Math.min(frame.selection.anchor, frame.selection.head) === 0 &&
+      Math.max(frame.selection.anchor, frame.selection.head) === frame.state.document.text.length;
+    const selection = all
+      ? new AllSelection(this.projection.doc)
+      : atom
+        ? NodeSelection.create(this.projection.doc, atom.pmFrom)
+        : TextSelection.between(
+            this.projection.doc.resolve(anchor),
+            this.projection.doc.resolve(head),
+          );
     this.view.updateState(EditorState.create({ doc: this.projection.doc, selection }));
   }
   flush() {

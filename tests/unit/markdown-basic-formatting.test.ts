@@ -47,6 +47,17 @@ it.each(examples.filter((example) => ['MV-01', 'MV-02'].includes(example.id)))(
     expect(result.text.endsWith(example.source.slice(to))).toBe(true);
   },
 );
+it('MV-15: пересечение opaque и обычного текста отвергается до исходной транзакции', () => {
+  const c = examples.find((example) => example.id === 'MV-15')!;
+  const from = c.source.indexOf(c.selection.select);
+  expect(
+    planBasicMarkdown(
+      parseMarkdown(c.source),
+      { anchor: from, head: from + c.selection.select.length },
+      { kind: 'inline', style: 'strong', enabled: true },
+    ),
+  ).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+});
 
 it.each(['strong', 'emphasis', 'strike'] as const)(
   '%s: включение/снятие сохраняет Unicode/CRLF и направление выделения',
@@ -134,9 +145,7 @@ it('половина entity/escape/маркер, несколько блоков
     ['A &amp; B', 3, 5],
     ['A \\* B', 3, 4],
     ['**word**', 0, 5],
-    ['one\n\ntwo', 0, 8],
     ['word', 1, 1],
-    ['**ab**cd', 3, 7],
     ['A word B', 1, 6],
   ] as const) {
     expect(

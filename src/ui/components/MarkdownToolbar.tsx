@@ -1,17 +1,137 @@
-import type { SourceView, WorkspaceEditor } from '../editors/workspace-editor';
-import type { InlineStyle } from '../../formats';
+import type { LinkDialogSnapshot, SourceView, WorkspaceEditor } from '../editors/workspace-editor';
+import { classifyMarkdownUrl } from '../../formats';
+import type { InlineStyle, LinkAction } from '../../formats';
 import { useEffect, useRef, useState } from 'react';
+
+function LinkDialog({
+  snapshot,
+  editor,
+  close,
+}: {
+  readonly snapshot: LinkDialogSnapshot;
+  readonly editor: WorkspaceEditor;
+  readonly close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [label, setLabel] = useState(snapshot.label),
+    [url, setUrl] = useState(snapshot.url),
+    [title, setTitle] = useState(snapshot.title),
+    [convert, setConvert] = useState(false),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false);
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
+  const apply = async (remove = false) => {
+    setBusy(true);
+    const action: LinkAction = remove
+      ? { kind: snapshot.image ? 'remove-image' : 'remove-link' }
+      : snapshot.image
+        ? {
+            kind: 'set-image',
+            url,
+            title,
+            ...(label !== snapshot.label || !snapshot.existing ? { alt: label } : {}),
+            convertReference: convert,
+          }
+        : {
+            kind: 'set-link',
+            url,
+            title,
+            ...(label !== snapshot.label || !snapshot.existing ? { label } : {}),
+            convertReference: convert,
+          };
+    try {
+      if (await editor.submitLinkDialog(snapshot, action)) close();
+      else setError(editor.getSnapshot(snapshot.id).error ?? 'Команда не выполнена');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={snapshot.image ? 'Изображение Markdown' : 'Ссылка Markdown'}
+      onCancel={close}
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault();
+          void apply();
+        }}
+      >
+        <h2>{snapshot.image ? 'Изображение' : 'Ссылка'}</h2>
+        <label>
+          {snapshot.image ? 'Alt' : 'Подпись'}
+          <input
+            aria-label={snapshot.image ? 'Alt' : 'Подпись ссылки'}
+            value={label}
+            onChange={(event) => setLabel(event.target.value)}
+            autoFocus
+          />
+        </label>
+        <label>
+          Адрес
+          <input aria-label="Адрес" value={url} onChange={(event) => setUrl(event.target.value)} />
+        </label>
+        <label>
+          Заголовок
+          <input
+            aria-label="Заголовок ссылки"
+            value={title}
+            onChange={(event) => setTitle(event.target.value)}
+          />
+        </label>
+        {snapshot.reference && (
+          <label>
+            <input
+              type="checkbox"
+              checked={convert}
+              onChange={(event) => setConvert(event.target.checked)}
+            />
+            Преобразовать это reference-употребление в inline
+          </label>
+        )}
+        {!classifyMarkdownUrl(url) && url && (
+          <p>
+            Открытие этого адреса запрещено. Изменение подписи существующей ссылки не меняет адрес.
+          </p>
+        )}
+        {snapshot.image && (
+          <p>
+            Preview и вставка байтов изображения подключаются в P6.3; внешний адрес не загружается.
+          </p>
+        )}
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>
+          Применить
+        </button>
+        {snapshot.existing && (
+          <button type="button" disabled={busy} onClick={() => void apply(true)}>
+            Удалить {snapshot.image ? 'изображение' : 'ссылку'}
+          </button>
+        )}
+        <button type="button" disabled={busy} onClick={close}>
+          Отмена
+        </button>
+      </form>
+    </dialog>
+  );
+}
 
 function TableDialog({
   submit,
   close,
+  error,
 }: {
-  readonly submit: (rows: number, columns: number) => void;
+  readonly submit: (rows: number, columns: number) => Promise<boolean>;
   readonly close: () => void;
+  readonly error: string | null;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [rows, setRows] = useState('1'),
     [columns, setColumns] = useState('1');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
@@ -20,7 +140,8 @@ function TableDialog({
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          submit(Number(rows), Number(columns));
+          setBusy(true);
+          void submit(Number(rows), Number(columns)).finally(() => setBusy(false));
         }}
       >
         <h2>Создание таблицы</h2>
@@ -50,7 +171,10 @@ function TableDialog({
           />
         </label>
         <p>Заголовок и новые ячейки будут пустыми.</p>
-        <button type="submit">Создать таблицу</button>
+        {error && <p role="alert">{error}</p>}
+        <button type="submit" disabled={busy}>
+          Создать таблицу
+        </button>
         <button type="button" onClick={close}>
           Отмена
         </button>
@@ -70,10 +194,65 @@ export function MarkdownToolbar({
 }) {
   const disabled = state.busy || !state.editable || state.pending !== null;
   const [language, setLanguage] = useState('');
-  const [tableDialog, setTableDialog] = useState<{ id: string; revision: number } | null>(null);
+  const [tableDialog, setTableDialog] = useState<LinkDialogSnapshot | null>(null);
+  const [linkDialog, setLinkDialog] = useState<LinkDialogSnapshot | null>(null);
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => {
+      if (
+        !disabled &&
+        !state.composing &&
+        !linkDialog &&
+        (event.ctrlKey || event.metaKey) &&
+        !event.altKey &&
+        (event.key.toLowerCase() === 'k' || event.code === 'KeyK')
+      ) {
+        event.preventDefault();
+        void editor.prepareLinkDialog(id).then((snapshot) => {
+          if (snapshot) setLinkDialog(snapshot);
+        });
+      }
+    };
+    document.addEventListener('keydown', key);
+    return () => document.removeEventListener('keydown', key);
+  }, [disabled, state.composing, linkDialog, editor, id]);
   return (
     <>
       <div className="source-toolbar" aria-label="Режим Markdown">
+        {state.preparing && (
+          <>
+            <span role="status">Подготовка визуального режима…</span>
+            <button onClick={() => editor.cancelPreparation(id)}>Отменить подготовку</button>
+          </>
+        )}
+        <button
+          disabled={disabled || state.composing}
+          onClick={() =>
+            void editor.prepareLinkDialog(id).then((snapshot) => {
+              if (snapshot) setLinkDialog(snapshot);
+            })
+          }
+        >
+          Ссылка…
+        </button>
+        <button
+          disabled={disabled || state.composing}
+          onClick={() =>
+            void editor.prepareLinkDialog(id, true).then((snapshot) => {
+              if (snapshot) setLinkDialog(snapshot);
+            })
+          }
+        >
+          Изображение…
+        </button>
+        <button
+          disabled={disabled || state.composing}
+          onClick={() => void editor.format(id, { kind: 'remove-link' })}
+        >
+          Снять ссылку
+        </button>
+        <button disabled={disabled || state.composing} onClick={() => void editor.activateLink(id)}>
+          Открыть ссылку
+        </button>
         <button
           disabled={disabled}
           aria-pressed={state.mode === 'source'}
@@ -168,7 +347,11 @@ export function MarkdownToolbar({
         })}
         <button
           disabled={disabled || state.composing}
-          onClick={() => setTableDialog({ id, revision: state.sourceRevision })}
+          onClick={() =>
+            void editor.prepareLinkDialog(id).then((snapshot) => {
+              if (snapshot) setTableDialog(snapshot);
+            })
+          }
         >
           Вставить таблицу…
         </button>
@@ -278,19 +461,39 @@ export function MarkdownToolbar({
           </button>
         ))}
       </div>
+      {linkDialog?.id === id && (
+        <LinkDialog
+          key={linkDialog.id + ':' + linkDialog.revision + ':' + linkDialog.generation}
+          snapshot={linkDialog}
+          editor={editor}
+          close={() => {
+            setLinkDialog(null);
+            requestAnimationFrame(() => editor.focusDocument(id));
+          }}
+        />
+      )}
       {tableDialog?.id === id && (
         <TableDialog
+          error={state.error}
           close={() => setTableDialog(null)}
-          submit={(rows, columns) => {
-            void editor.format(id, { kind: 'table-create', rows, columns }, tableDialog.revision);
-            setTableDialog(null);
+          submit={async (rows, columns) => {
+            const applied = await editor.submitLinkDialog(tableDialog, {
+              kind: 'table-create',
+              rows,
+              columns,
+            });
+            if (applied) {
+              setTableDialog(null);
+              requestAnimationFrame(() => editor.focusDocument(id));
+            }
+            return applied;
           }}
         />
       )}
       <p className="source-warning">
-        P6.2 в работе: подключены базовые стили, списки, цитаты и таблицы. Неоднозначные структурные
-        диапазоны требуют исходный режим; диалоги ссылок и оптимизация ещё не завершены. Изображения
-        пока показаны метками, без загрузки.
+        Markdown: стили, списки, цитаты, таблицы, код, разделители и ссылки. Защищённые и
+        неоднозначные диапазоны редактируются в исходном режиме. Изображения пока показаны метками
+        без загрузки; preview и вставка байтов — P6.3.
       </p>
     </>
   );

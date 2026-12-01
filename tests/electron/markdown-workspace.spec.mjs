@@ -384,7 +384,7 @@ test('P6.2 increment: IME внутри inert-ссылки сохраняет mar
     await f.mode(true);
     const link = f.page.locator('.workspace-visual-editor [data-markdown-link]');
     await expect(link).toHaveText('слово');
-    await expect(link).toHaveAttribute('data-markdown-link', String(source.indexOf('[')));
+    await expect(link).toHaveAttribute('data-markdown-link', '0');
     await expect(f.page.locator('.workspace-visual-editor [href]')).toHaveCount(0);
     await f.search('ов');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
@@ -427,6 +427,369 @@ async function plainPaste(page, text) {
     );
   }, text);
 }
+
+for (const id of ['MV-03', 'MV-04']) {
+  test(`P6.2 completion: ${id}, reference-ссылка и общие undo/save`, async () => {
+    const cases = JSON.parse(
+        await readFile('docs/specifications/fixtures/spec-markdown-v1-cases.json', 'utf8'),
+      ).cases,
+      c = cases.find((c) => c.id === id),
+      f = await fixture(c.source);
+    try {
+      await f.mode(true);
+      await visualSelection(f, c.selection.select);
+      if (id === 'MV-03')
+        await f.page.getByRole('button', { name: 'Снять ссылку', exact: true }).click();
+      else {
+        await f.page.getByRole('button', { name: 'Ссылка…', exact: true }).click();
+        await f.page.getByLabel('Адрес', { exact: true }).fill(c.action.url);
+        await f.page.getByLabel('Заголовок ссылки', { exact: true }).fill(c.action.title);
+        await f.page
+          .getByRole('checkbox', { name: 'Преобразовать это reference-употребление в inline' })
+          .check();
+        await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
+        await expect(f.page.getByRole('dialog')).toHaveCount(0);
+      }
+      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+      expect(await readFile(f.path, 'utf8')).toBe(c.expected);
+      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+      expect(await readFile(f.path, 'utf8')).toBe(c.source);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+test('P6.2 completion: Ctrl+K, unsafe/alt-only, явное подтверждение и fragment', async () => {
+  const f = await fixture('# Target\n\nold and [jump](#target).\n\n![old alt](javascript:bad)\n');
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'old');
+    await editor.press('ControlOrMeta+k');
+    await f.page.getByLabel('Адрес', { exact: true }).fill('https://example.test/');
+    await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
+    await expect(f.page.getByRole('dialog')).toHaveCount(0);
+    await visualSelection(f, 'old');
+    await f.app.evaluate(({ dialog, shell }) => {
+      globalThis.linkOpened = [];
+      globalThis.linkConfirm = [];
+      dialog.showMessageBox = async (_window, options) => {
+        globalThis.linkConfirm.push(options.detail);
+        return { response: 0 };
+      };
+      shell.openExternal = async (url) => {
+        globalThis.linkOpened.push(url);
+      };
+    });
+    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+    await expect
+      .poll(() => f.app.evaluate(() => globalThis.linkOpened))
+      .toEqual(['https://example.test/']);
+    expect(await f.app.evaluate(() => globalThis.linkConfirm)).toEqual(['https://example.test/']);
+    await f.page.locator('.workspace-visual-editor [data-image-alt]').click();
+    await f.page.getByRole('button', { name: 'Изображение…', exact: true }).click();
+    await f.page.getByLabel('Alt', { exact: true }).fill('new alt');
+    await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor [data-image-alt]')).toHaveAttribute(
+      'data-image-alt',
+      'new alt',
+    );
+    await visualSelection(f, 'jump');
+    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe(
+      '# Target\n\n[old](https://example.test/) and [jump](#target).\n\n![new alt](javascript:bad)\n',
+    );
+    expect(await f.app.evaluate(() => globalThis.linkOpened)).toEqual(['https://example.test/']);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 completion: mixed/частичное снятие в DOM сохраняет остальные стили', async () => {
+  const f = await fixture('a **b** c\n\n**abcd**\n');
+  try {
+    await f.mode(true);
+    await selectVisualBlocks(f.page, 'a ', ' c');
+    await f.page.getByRole('button', { name: 'Жирный', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor p').first().locator('strong')).toHaveText(
+      'a b c',
+    );
+    await visualSelection(f, 'abcd');
+    await f.page.evaluate(() => {
+      const text = document.querySelectorAll('.workspace-visual-editor p strong')[1].firstChild;
+      const range = document.createRange();
+      range.setStart(text, 1);
+      range.setEnd(text, 3);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    await f.page.getByRole('button', { name: 'Жирный', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor p').nth(1).locator('strong')).toHaveText([
+      'a',
+      'd',
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+test('P6.2 completion: стабильный task-key после локального сдвига source', async () => {
+  const f = await fixture('old\n\n- [ ] first\n- [x] second\n');
+  try {
+    await f.mode(true);
+    await visualSelection(f, 'old');
+    await f.page.keyboard.insertText('longer text');
+    await f.page.getByRole('checkbox', { name: 'Задача', exact: true }).nth(1).click();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe('longer text\n\n- [ ] first\n- [ ] second\n');
+  } finally {
+    await f.cleanup();
+  }
+});
+test('P6.2 completion: multi-paragraph replace и Delete через opaque не удаляют скрытый source', async () => {
+  const f = await fixture('alpha\n\nbeta\n\n<div>raw</div>\n');
+  try {
+    await f.mode(true);
+    await selectVisualBlocks(f.page, 'pha', 'be');
+    await f.page.keyboard.insertText('X');
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('alXta');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText(['alpha', 'beta']);
+    const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await editor.focus();
+    await editor.press('ControlOrMeta+a');
+    await editor.press('Delete');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('');
+    await f.page.getByRole('button', { name: 'Отбросить неподтверждённый ввод' }).click();
+    await editor.focus();
+    await editor.press('ControlOrMeta+a');
+    await f.page.evaluate(() => {
+      const data = new window.DataTransfer();
+      document.querySelector('.workspace-visual-editor .ProseMirror').dispatchEvent(
+        new window.ClipboardEvent('cut', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await expect(f.page.getByRole('alert')).toContainText(
+      'Вырезание защищённой разметки требует исходный режим',
+    );
+    await expect(f.page.locator('.workspace-visual-editor [data-opaque]')).toHaveText(
+      '<div>raw</div>',
+    );
+    expect(await readFile(f.path)).toEqual(f.original);
+  } finally {
+    await f.cleanup();
+  }
+});
+test('P6.2 completion: физический select-all/cut известных блоков — одна undo без потери source', async () => {
+  const source = 'old\n\n- item\n\n| H |\n| --- |\n| cell |\n\n```js\ncode\n```\n\n---\n',
+    f = await fixture(source);
+  try {
+    await f.mode(true);
+    const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await editor.focus();
+    await editor.press('ControlOrMeta+a');
+    const clipboard = await f.page.evaluate(() => {
+      const data = new window.DataTransfer();
+      document.querySelector('.workspace-visual-editor .ProseMirror').dispatchEvent(
+        new window.ClipboardEvent('cut', {
+          clipboardData: data,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      return data.getData('text/plain');
+    });
+    expect(clipboard).toContain('cell');
+    expect(clipboard).toContain('code');
+    await expect(editor).toHaveText('');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe('');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.2 MG-10: isolated file source/visual 10K/100K/1M, 30 edits and undo', async () => {
+  test.skip(
+    !process.env.NEWEDITOR_BENCHMARK,
+    'Изолированный benchmark запускается отдельно на packaged',
+  );
+  test.setTimeout(180000);
+  const measurements = [];
+  for (const { bytes, kind } of [
+    ...[10 * 1024, 100 * 1024, 1024 * 1024].map((bytes) => ({ bytes, kind: 'p3' })),
+    { bytes: 100 * 1024, kind: 'nested' },
+  ]) {
+    const block =
+      kind === 'p3'
+        ? '## Heading\n\nParagraph with **bold** and [link](/path). ' +
+          'Normal text. '.repeat(15) +
+          '\n\n'
+        : '## Heading\n\nParagraph with **bold**.\n\n- Parent\n  - [ ] Child\n\n> Quote\n\n| A | B |\n| --- | ---: |\n| one | two |\n\n[reference][Ref]\n\n[Ref]: https://example.test/ "T"\n\n';
+    const source = block.repeat(Math.ceil(bytes / block.length)).slice(0, bytes),
+      f = await fixture(source);
+    try {
+      const entry = { bytes, kind, modes: {} };
+      if (measurements.length === 0)
+        await test.info().attach('mg-10-environment.json', {
+          body: JSON.stringify(
+            await f.app.evaluate(() => ({
+              versions: process.versions,
+              platform: process.platform,
+              arch: process.arch,
+            })),
+            null,
+            2,
+          ),
+          contentType: 'application/json',
+        });
+      await f.page.evaluate(() => {
+        window.benchmarkLongTasks = [];
+        window.benchmarkObserver = new window.PerformanceObserver((list) =>
+          window.benchmarkLongTasks.push(
+            ...list.getEntries().map((e) => ({ start: e.startTime, duration: e.duration })),
+          ),
+        );
+        window.benchmarkObserver.observe({ type: 'longtask', buffered: false });
+      });
+      for (const visual of [false, true]) {
+        if (visual) {
+          const start = await f.page.evaluate(() => performance.now());
+          await f.mode(true);
+          entry.coldVisualMs = (await f.page.evaluate(() => performance.now())) - start;
+        }
+        await f.search('Paragraph');
+        await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
+        await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+        const editor = f.page.locator(
+          visual ? '.workspace-visual-editor .ProseMirror' : '.workspace-source-editor .cm-content',
+        );
+        await editor.focus();
+        if (visual) {
+          await f.page.evaluate(() => {
+            const text = document.querySelector('.workspace-visual-editor p').firstChild;
+            const range = document.createRange();
+            range.setStart(text, 0);
+            range.setEnd(text, 9);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            document.dispatchEvent(new Event('selectionchange'));
+          });
+          await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+        }
+        const times = [];
+        const cdp =
+          process.env.NEWEDITOR_PROFILE && visual && bytes === 1024 * 1024
+            ? await f.app.context().newCDPSession(f.page)
+            : null;
+        if (cdp) {
+          await cdp.send('Profiler.enable');
+          await cdp.send('Profiler.start');
+        }
+        const warmupStart = await f.page.evaluate(() => performance.now());
+        let startPhase = warmupStart;
+        for (let i = 0; i < 33; i++) {
+          if (i === 3) startPhase = await f.page.evaluate(() => performance.now());
+          const start = await f.page.evaluate(() => performance.now());
+          await f.page.keyboard.insertText('x');
+          const end = await f.page.evaluate(
+            () =>
+              new Promise((resolve) =>
+                requestAnimationFrame(() =>
+                  requestAnimationFrame(() => resolve(performance.now())),
+                ),
+              ),
+          );
+          if (i >= 3) times.push(end - start);
+        }
+        const tasks = await f.page.evaluate(
+          (start) => window.benchmarkLongTasks.filter((task) => task.start >= start),
+          startPhase,
+        );
+        const warmupLongTasks = await f.page.evaluate(
+          ({ start, end }) =>
+            window.benchmarkLongTasks.filter((task) => task.start >= start && task.start < end),
+          { start: warmupStart, end: startPhase },
+        );
+        if (cdp) {
+          const { profile } = await cdp.send('Profiler.stop');
+          await test.info().attach('mg-10.cpuprofile', {
+            body: JSON.stringify(profile),
+            contentType: 'application/json',
+          });
+          const counts = new Map();
+          for (const id of profile.samples) counts.set(id, (counts.get(id) || 0) + 1);
+          console.log(
+            'CPU',
+            JSON.stringify(
+              profile.nodes
+                .map((node) => ({
+                  name: node.callFrame.functionName,
+                  line: node.callFrame.lineNumber,
+                  ms: counts.get(node.id) || 0,
+                }))
+                .sort((a, b) => b.ms - a.ms)
+                .slice(0, 30),
+            ),
+          );
+        }
+        times.sort((a, b) => a - b);
+        entry.modes[visual ? 'visual' : 'source'] = {
+          median: times[15],
+          p95: times[28],
+          longTasks: tasks,
+          warmupLongTasks,
+        };
+        await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+        await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+        expect(await readFile(f.path, 'utf8')).toBe(source.replace('Paragraph', 'x'.repeat(33)));
+        await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+        await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+        await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+        expect(await readFile(f.path, 'utf8')).toBe(source);
+      }
+      const switchStart = await f.page.evaluate(() => performance.now());
+      await f.mode(false);
+      entry.sourceSwitchMs = (await f.page.evaluate(() => performance.now())) - switchStart;
+      const visualStart = await f.page.evaluate(() => performance.now());
+      await f.mode(true);
+      entry.repeatSwitchMs = (await f.page.evaluate(() => performance.now())) - visualStart;
+      measurements.push(entry);
+    } finally {
+      await f.cleanup();
+    }
+  }
+  console.log('MG10', JSON.stringify(measurements));
+  await test.info().attach('mg-10.json', {
+    body: JSON.stringify(measurements, null, 2),
+    contentType: 'application/json',
+  });
+  for (const entry of measurements) {
+    for (const mode of Object.values(entry.modes)) {
+      expect(mode.p95).toBeLessThanOrEqual(entry.bytes === 1024 * 1024 ? 300 : 200);
+      expect(mode.longTasks.every((task) => task.duration <= 100)).toBe(true);
+    }
+    expect(entry.coldVisualMs).toBeLessThanOrEqual(2000);
+    expect(entry.repeatSwitchMs).toBeLessThanOrEqual(300);
+  }
+});
 
 test('P6.2 code: MV-10, literal Enter/Tab, undo/redo и точный save/reopen', async () => {
   const source = 'Before.\r\n\r\n```js title="x"\r\nold\r\n```\r\n\r\nAfter.\r\n';
@@ -784,7 +1147,7 @@ test('P6.2 containers: пустой task, обычные края Enter и вы�
     await editor.press('Enter');
     await f.page.keyboard.insertText('outside');
     await expect(f.page.locator('.workspace-visual-editor blockquote p')).toHaveText('second');
-    await expect(f.page.locator('.workspace-visual-editor > .ProseMirror > p').last()).toHaveText(
+    await expect(f.page.locator('.workspace-visual-editor .ProseMirror > p').last()).toHaveText(
       'Tail.',
     );
     await f.mode(false);

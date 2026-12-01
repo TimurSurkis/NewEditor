@@ -18,3 +18,4 @@ export * from './code-editing';
 export * from './link-editing';
 export * from './incremental';
 export { localImagePath } from './image-path';
+export { markdownImageInventory } from './image-inventory';

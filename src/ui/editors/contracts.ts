@@ -24,6 +24,7 @@ export interface EditorHost {
   redo(): Result<EditorFrame, CommandError>;
   selectionChanged(selection: SourceSelection): void;
   compositionChanged(active: boolean): void;
+  scrollChanged?(position: { readonly top: number; readonly left: number }): void;
   reportError(error: CommandError, pendingInput: string | null): void;
   requestSource(selection: SourceSelection): void;
   importImage?(files: FileList, selection: SourceSelection | null): void;
@@ -33,7 +34,10 @@ export interface EditorInstance {
   render(frame: EditorFrame): void;
   flush(): Promise<Result<void, CommandError>>;
   focus(): void;
+  revealSelection?(): void;
   setVisible?(visible: boolean): void;
+  getScroll?(): { readonly top: number; readonly left: number };
+  setScroll?(position: { readonly top: number; readonly left: number }): void;
   destroy(): void;
 }
 export interface EditorFactory {

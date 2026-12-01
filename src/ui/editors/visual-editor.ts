@@ -421,6 +421,7 @@ class VisualEditor implements EditorInstance {
         }
       },
     });
+    this.view.dom.addEventListener('scroll', this.onScroll);
     this.render(initial);
   }
   private transferText(data: DataTransfer | null, drop?: DragEvent): void {
@@ -773,10 +774,24 @@ class VisualEditor implements EditorInstance {
   focus(): void {
     this.view.focus();
   }
+  revealSelection(): void {
+    this.view.dispatch(this.view.state.tr.scrollIntoView());
+  }
+  private readonly onScroll = () => {
+    if (this.view.dom.isConnected) this.host.scrollChanged?.(this.getScroll());
+  };
+  getScroll() {
+    return { top: this.view.dom.scrollTop, left: this.view.dom.scrollLeft };
+  }
+  setScroll(position: { readonly top: number; readonly left: number }): void {
+    this.view.dom.scrollTop = position.top;
+    this.view.dom.scrollLeft = position.left;
+  }
   setVisible(visible: boolean): void {
     this.previews?.setVisible(visible);
   }
   destroy(): void {
+    this.view.dom.removeEventListener('scroll', this.onScroll);
     this.ended = true;
     cancelAnimationFrame(this.animation);
     this.composition.cancel();

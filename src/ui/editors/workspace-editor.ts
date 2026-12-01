@@ -145,6 +145,7 @@ interface Entry {
   cached: string | null;
   matches: readonly TextMatch[];
   parsed: ParsedMarkdown | null;
+  visualScroll: { readonly top: number; readonly left: number } | null;
 }
 
 export class WorkspaceEditor {
@@ -419,6 +420,7 @@ export class WorkspaceEditor {
         cached: null,
         matches: [],
         parsed: null,
+        visualScroll: null,
       };
       this.entries.set(id, entry);
       const current = entry;
@@ -633,6 +635,9 @@ export class WorkspaceEditor {
         this.refresh(entry, false);
         void this.switchMode(entry.id, 'source');
       },
+      scrollChanged: (position) => {
+        entry.visualScroll = position;
+      },
     };
   }
   mount(id: string, element: HTMLElement): void {
@@ -646,6 +651,8 @@ export class WorkspaceEditor {
       this.host(entry),
       this.frame(entry),
     );
+    if (entry.view.mode === 'visual' && entry.visualScroll)
+      entry.instance.setScroll?.(entry.visualScroll);
   }
   private modeContainer(element: HTMLElement, mode: EditorMode): HTMLElement | null {
     if (!element.ownerDocument) return null;
@@ -839,6 +846,14 @@ export class WorkspaceEditor {
   detach(id: string): void {
     const entry = this.entries.get(id);
     if (entry) {
+      const visual =
+        entry.view.mode === 'visual'
+          ? entry.instance
+          : entry.inactive?.mode === 'visual'
+            ? entry.inactive.instance
+            : null;
+      if (entry.element?.isConnected)
+        entry.visualScroll = visual?.getScroll?.() ?? entry.visualScroll;
       entry.inactive?.instance.destroy();
       entry.inactive?.container.remove();
       entry.container?.remove();
@@ -984,6 +999,7 @@ export class WorkspaceEditor {
     if (index < 0) index = backwards ? entry.matches.length - 1 : 0;
     const match = entry.matches[index]!;
     this.select(entry, { anchor: match.from, head: match.to });
+    entry.instance?.revealSelection?.();
   }
   find(id: string, backwards = false): Promise<void> {
     return this.run(id, (entry) => this.next(entry, backwards));

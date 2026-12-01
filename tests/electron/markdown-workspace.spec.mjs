@@ -173,6 +173,39 @@ test('P6.2 increment: режимы/история двух MD изолирова
   }
 });
 
+test('P6.5: прокрутка visual сохраняется по вкладкам и режимам, поиск видит дальний блок', async () => {
+  const source = Array.from({ length: 180 }, (_, i) => `Абзац ${i} marker${i}`).join('\n\n');
+  const f = await fixture(source);
+  const visual = f.page.locator('.workspace-visual-editor .ProseMirror');
+  try {
+    await f.mode(true);
+    await visual.evaluate((element) => (element.scrollTop = 1000));
+    const first = await visual.evaluate((element) => element.scrollTop);
+    expect(first).toBeGreaterThan(900);
+    await f.mode(false);
+    await f.mode(true);
+    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBe(first);
+    const other = join(f.folder, 'Second.md');
+    await writeFile(other, source);
+    await f.choose(other);
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await f.mode(true);
+    await visual.evaluate((element) => (element.scrollTop = 1600));
+    const second = await visual.evaluate((element) => element.scrollTop);
+    await f.page.getByRole('tab', { name: 'Заметки.md', exact: true }).click();
+    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBe(first);
+    await f.page.getByRole('tab', { name: 'Second.md', exact: true }).click();
+    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBe(second);
+    await f.search('marker170');
+    await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
+    await expect(visual.locator('p', { hasText: 'marker170' })).toBeInViewport();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P6.2 increment: видимый find остаётся visual, URL/replace-all открывают source и общую undo', async () => {
   const source = 'Visible word [label](https://example.test/path).\n',
     f = await fixture(source);

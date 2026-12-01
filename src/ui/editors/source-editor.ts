@@ -230,6 +230,9 @@ class SourceEditor implements EditorInstance {
   focus(): void {
     this.view.focus();
   }
+  revealSelection(): void {
+    this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main.head) });
+  }
   destroy(): void {
     this.ended = true;
     cancelAnimationFrame(this.animation);

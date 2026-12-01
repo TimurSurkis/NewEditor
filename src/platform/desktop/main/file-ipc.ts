@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve, extname } from 'node:path';
 import { classifyMarkdownUrl } from '../../../formats';
 import type { Result, StorageRef } from '../../../core';
@@ -15,7 +16,7 @@ import type {
   SaveResult,
 } from '../../../ports';
 import type { LocalClient } from './persistence/local-services';
-import { fields, nonempty, parseSaveRequest } from './persistence/save-data';
+import { fields, nonempty, parseSaveRequest, requestHash } from './persistence/save-data';
 import { draftRevision, parseDraftKey } from './persistence/draft-data';
 import { localFailure } from './persistence/errors';
 import { resolveLocalPath } from './persistence/path-registry';
@@ -64,6 +65,8 @@ export function createFileIpc(
 ) {
   let active = true;
   const watches = new Map<string, { stop: (() => void) | null }>();
+  const selections = new Map<string, { selectionId: string; expectedRevision: string | null }>();
+  const claimedSelections = new Map<string, { selectionId: string; hash: string }>();
   const subscriptionId = (input: unknown) => {
     const id = nonempty(input);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
@@ -280,10 +283,29 @@ export function createFileIpc(
         const registered = await client.registerPath(resolved.value.path, 'save-target');
         if (!registered.ok) return registered;
         if (!active) return denied();
+        let selectionId: string | undefined;
+        if (
+          request.format === 'markdown' &&
+          request.current &&
+          request.current.resourceId !== registered.value.resourceId
+        ) {
+          selectionId = randomUUID();
+          selections.set(
+            JSON.stringify([request.current.resourceId, registered.value.resourceId]),
+            {
+              selectionId,
+              expectedRevision,
+            },
+          );
+        }
         return {
           ok: true,
           value: {
-            target: { ref: registered.value, expectedRevision },
+            target: {
+              ref: registered.value,
+              expectedRevision,
+              ...(selectionId ? { selectionId } : {}),
+            },
             displayName: basename(resolved.value.path),
           },
         };
@@ -308,11 +330,36 @@ export function createFileIpc(
       }
     },
     async saveDocument(input: unknown): Promise<SaveResult> {
-      const parsed = parseSaveRequest(input);
+      const parsed = parseSaveRequest(input, true);
       if (!parsed.ok) return { kind: 'not-written', error: parsed.error };
       if (!active) return { kind: 'not-written', error: denied().error };
       try {
-        return await client.documents.save(parsed.value);
+        const request = parsed.value;
+        const { selectionId, ...target } = request.target;
+        if (!request.source && !selectionId) return await client.documents.save(request);
+        const refuse = () => ({
+          kind: 'not-written' as const,
+          error: localFailure('permission-denied', 'Повторно выберите цель переноса изображений')
+            .error,
+        });
+        if (!request.source || !selectionId) return refuse();
+        const selectedRequest = { ...request, target };
+        const hash = requestHash(selectedRequest);
+        const claimed = claimedSelections.get(request.operationId);
+        if (claimed) {
+          if (claimed.selectionId !== selectionId || claimed.hash !== hash) return refuse();
+        } else {
+          const pair = JSON.stringify([request.source.resourceId, target.ref.resourceId]);
+          const selection = selections.get(pair);
+          if (
+            selection?.selectionId !== selectionId ||
+            selection.expectedRevision !== target.expectedRevision
+          )
+            return refuse();
+          selections.delete(pair);
+          claimedSelections.set(request.operationId, { selectionId, hash });
+        }
+        return await client.saveSelected(selectedRequest);
       } catch {
         return {
           kind: 'unknown',
@@ -403,6 +450,8 @@ export function createFileIpc(
       }
     },
     close() {
+      selections.clear();
+      claimedSelections.clear();
       active = false;
       for (const entry of watches.values()) entry.stop?.();
       watches.clear();

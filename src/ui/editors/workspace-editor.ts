@@ -150,17 +150,28 @@ interface Entry {
 export class WorkspaceEditor {
   private assets: DocumentAssets | null = null;
   private saveNewImageOwner: ((id: string) => Promise<boolean>) | null = null;
+  private imageSaveAsState: ((id: string) => { busy: boolean; generation: number }) | null = null;
   private readonly imports = new Set<string>();
 
-  setAssets(assets: DocumentAssets, saveNewOwner: (id: string) => Promise<boolean>): void {
+  setAssets(
+    assets: DocumentAssets,
+    saveNewOwner: (id: string) => Promise<boolean>,
+    saveAsState: (id: string) => { busy: boolean; generation: number },
+  ): void {
     this.assets = assets;
     this.saveNewImageOwner = saveNewOwner;
+    this.imageSaveAsState = saveAsState;
   }
 
   private async importImage(entry: Entry, files: FileList, selection: SourceSelection | null) {
     const assets = this.assets;
     const id = entry.id;
     if (!assets || this.imports.has(id)) return;
+    const saveAs = this.imageSaveAsState?.(id);
+    if (saveAs?.busy) {
+      this.report(id, 'Дождитесь завершения команды «Сохранить как» перед вставкой изображения');
+      return;
+    }
     const file = files.item(0);
     if (files.length !== 1 || !file || file.size === 0 || file.size > MAX_ASSET_BYTES) {
       this.report(id, 'Вставьте одно изображение размером до 20 МиБ');
@@ -176,7 +187,10 @@ export class WorkspaceEditor {
     const original = initial.state.document;
     const sameContext = () => {
       const current = this.app.getSnapshot(id)?.edit.document;
+      const currentSaveAs = this.imageSaveAsState?.(id);
       return this.entries.get(id) === entry &&
+        !currentSaveAs?.busy &&
+        currentSaveAs?.generation === saveAs?.generation &&
         generation === this.generation &&
         this.active === id &&
         !this.locked.has(id) &&

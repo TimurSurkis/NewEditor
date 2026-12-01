@@ -43,8 +43,15 @@ export function parseSnapshot(value: unknown): DocumentSnapshot {
   return copyFrozen(snapshot);
 }
 
-export function parseSaveRequest(value: unknown): Result<SaveRequest, PortError> {
+export function parseSaveRequest(
+  value: unknown,
+  fromDialog = false,
+): Result<SaveRequest, PortError> {
   try {
+    const hasSource =
+      value !== null &&
+      typeof value === 'object' &&
+      Object.prototype.hasOwnProperty.call(value, 'source');
     const data = fields(value, [
       'operationId',
       'documentId',
@@ -52,8 +59,20 @@ export function parseSaveRequest(value: unknown): Result<SaveRequest, PortError>
       'target',
       'snapshot',
       'access',
+      ...(hasSource ? ['source'] : []),
     ]);
-    const target = fields(data['target'], ['ref', 'expectedRevision']);
+    const rawTarget = data['target'];
+    const hasSelection =
+      fromDialog &&
+      rawTarget !== null &&
+      typeof rawTarget === 'object' &&
+      Object.prototype.hasOwnProperty.call(rawTarget, 'selectionId');
+    const target = fields(rawTarget, [
+      'ref',
+      'expectedRevision',
+      ...(hasSelection ? ['selectionId'] : []),
+    ]);
+    const selectionId = hasSelection ? nonempty(target['selectionId']) : undefined;
     const ref = fields(target['ref'], ['storageId', 'resourceId']);
     const operationId = nonempty(data['operationId']);
     const documentId = nonempty(data['documentId']);
@@ -63,6 +82,16 @@ export function parseSaveRequest(value: unknown): Result<SaveRequest, PortError>
       target['expectedRevision'] === null ? null : nonempty(target['expectedRevision']);
     const format = data['format'];
     if (format !== 'txt' && format !== 'markdown') throw new Error('Некорректный формат');
+    let source: { storageId: string; resourceId: string } | undefined;
+    if (hasSource) {
+      const input = fields(data['source'], ['storageId', 'resourceId']);
+      source = {
+        storageId: nonempty(input['storageId']),
+        resourceId: nonempty(input['resourceId']),
+      };
+      if (format !== 'markdown' || source.storageId !== 'local' || source.resourceId === resourceId)
+        throw new Error('Некорректный исходный ресурс');
+    }
     const snapshot = parseSnapshot(data['snapshot']);
     if (data['access'] !== null) {
       const lease = fields(data['access'], ['token', 'expiresAt']);
@@ -82,9 +111,14 @@ export function parseSaveRequest(value: unknown): Result<SaveRequest, PortError>
         operationId,
         documentId,
         format,
-        target: { ref: { storageId, resourceId }, expectedRevision },
+        target: {
+          ref: { storageId, resourceId },
+          expectedRevision,
+          ...(selectionId ? { selectionId } : {}),
+        },
         snapshot,
         access: null,
+        ...(source ? { source } : {}),
       }),
     };
   } catch {
@@ -106,6 +140,7 @@ export function requestHash(request: SaveRequest): string {
         request.snapshot.fileMetadata.encoding,
         request.snapshot.fileMetadata.bom,
         request.access,
+        ...(request.source ? [request.source.storageId, request.source.resourceId] : []),
       ]),
     )
     .digest('hex');

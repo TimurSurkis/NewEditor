@@ -223,6 +223,9 @@ class Application implements DocumentApplication {
         target: destination,
         snapshot: snapshotOf(s.view.edit),
         access: null,
+        ...(destination.selectionId && location && !sameRef(location, destination.ref)
+          ? { source: location }
+          : {}),
       },
       capturedStateRevision: s.view.edit.stateRevision,
     });

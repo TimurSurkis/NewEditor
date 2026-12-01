@@ -21,7 +21,7 @@ async function documentRoot(documentPath: string): Promise<string | null> {
 }
 
 // Linux pins the directory even if its name is replaced between async operations.
-async function pinDirectory(path: string) {
+export async function pinDirectory(path: string) {
   const before = await lstat(path, { bigint: true });
   if (!before.isDirectory() || (await realpath(path)) !== path) return null;
   if (process.platform !== 'linux') {
@@ -34,7 +34,7 @@ async function pinDirectory(path: string) {
         (await realpath(path)) === path
       );
     };
-    return { path, valid, close: async () => {} };
+    return { path, stamp: `${before.dev}:${before.ino}`, valid, close: async () => {} };
   }
   const handle = await open(
     path,
@@ -50,6 +50,7 @@ async function pinDirectory(path: string) {
     )
       return {
         path: anchored,
+        stamp: `${current.dev}:${current.ino}`,
         valid: async () => (await realpath(anchored)) === path,
         close: () => handle.close(),
       };
@@ -138,7 +139,7 @@ export async function addLocalAsset(
   }
 }
 
-export async function resolveLocalAsset(documentPath: string, url: string, active: () => boolean) {
+export function imageParts(url: string) {
   const parts = localImagePath(url);
   if (
     !parts ||
@@ -147,10 +148,17 @@ export async function resolveLocalAsset(documentPath: string, url: string, activ
         /[<>*"|]|^(?:con|nul|prn|aux|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part),
       ))
   )
-    return invalid('Требуется допустимый относительный адрес изображения');
+    return null;
+  return parts;
+}
+
+export async function readRasterAsset(
+  root: string,
+  parts: readonly string[],
+  active: () => boolean,
+) {
   try {
-    const root = await documentRoot(documentPath);
-    if (!root || !active()) return denied();
+    if (!active()) return denied();
     let path = root;
     for (const part of parts.slice(0, -1)) {
       path = join(path, part);
@@ -200,7 +208,7 @@ export async function resolveLocalAsset(documentPath: string, url: string, activ
         if (!raster) return unsupported();
         return {
           ok: true as const,
-          value: { fileName: name, mimeType: raster.mimeType, base64: bytes.toString('base64') },
+          value: { fileName: name, mimeType: raster.mimeType, bytes },
         };
       } finally {
         await handle.close();
@@ -208,6 +216,21 @@ export async function resolveLocalAsset(documentPath: string, url: string, activ
     } finally {
       await parent.close();
     }
+  } catch (error) {
+    return fileFailure(error);
+  }
+}
+
+export async function resolveLocalAsset(documentPath: string, url: string, active: () => boolean) {
+  const parts = imageParts(url);
+  if (!parts) return invalid('Требуется допустимый относительный адрес изображения');
+  try {
+    const root = await documentRoot(documentPath);
+    if (!root) return denied();
+    const raster = await readRasterAsset(root, parts, active);
+    if (!raster.ok) return raster;
+    const { bytes, ...metadata } = raster.value;
+    return { ok: true as const, value: { ...metadata, base64: bytes.toString('base64') } };
   } catch (error) {
     return fileFailure(error);
   }

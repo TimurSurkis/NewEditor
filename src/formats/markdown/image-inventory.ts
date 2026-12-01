@@ -12,11 +12,9 @@ export function markdownImageInventory(parsed: ParsedMarkdown): {
 } {
   const nodes = descendants(parsed.tree);
   const definitions = new Map<string, string>();
-  const identifier = (value: string) => value.replace(/\s+/g, ' ').trim().toLowerCase();
   for (const node of nodes) {
     if (node.type !== 'definition') continue;
-    const key = identifier(node.identifier);
-    if (!definitions.has(key)) definitions.set(key, node.url);
+    if (!definitions.has(node.identifier)) definitions.set(node.identifier, node.url);
   }
   const local = new Set<string>();
   const other = new Set<string>();
@@ -25,7 +23,7 @@ export function markdownImageInventory(parsed: ParsedMarkdown): {
       node.type === 'image'
         ? node.url
         : node.type === 'imageReference'
-          ? definitions.get(identifier(node.identifier))
+          ? definitions.get(node.identifier)
           : undefined;
     if (url === undefined) continue;
     (localImagePath(url) ? local : other).add(url);

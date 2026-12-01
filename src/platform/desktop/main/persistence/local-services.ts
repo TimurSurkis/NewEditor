@@ -8,6 +8,7 @@ import type {
   PortError,
   ResourceEvents,
   SaveResult,
+  SaveRequest,
   StorageServices,
 } from '../../../../ports';
 import type { ServiceDatabase } from '../database';
@@ -32,6 +33,7 @@ import { addLocalAsset, resolveLocalAsset } from './local-assets';
 export interface LocalClient extends StorageServices {
   registerPath(path: string, purpose: RegistrationPurpose): Promise<Result<StorageRef, PortError>>;
   describeResource(ref: StorageRef): Promise<Result<{ readonly path: string }, PortError>>;
+  saveSelected(request: SaveRequest): Promise<SaveResult>;
   readonly events: ResourceEvents;
   readonly assets: AssetStore;
   recoverDraft(key: DraftKey): Promise<Result<void, PortError>>;
@@ -251,7 +253,41 @@ export function createLocalServices(
           return databaseFailure(error);
         }
       }
+      async function save(input: SaveRequest, selected: boolean): Promise<SaveResult> {
+        const parsed = parseSaveRequest(input);
+        if (!parsed.ok) return { kind: 'not-written', error: parsed.error };
+        const request = parsed.value;
+        const targetId = request.target.ref.resourceId;
+        const source = request.source;
+        const allowed = () =>
+          authorized(targetId) && (!source || (selected && authorized(source.resourceId)));
+        const refuse = () => ({ kind: 'not-written' as const, error: denied().error });
+        if (!allowed()) return refuse();
+        try {
+          const initialized = await ready;
+          if (!initialized.ok) return { kind: 'not-written', error: initialized.error };
+          return await resources.run(targetId, () =>
+            writes.run('filesystem', async () => {
+              if (!allowed()) return refuse();
+              const ownership = operationOwners.get(request.operationId);
+              if (source && ownership && ownership.owner !== owner) return refuse();
+              const result = await engine.save(request, allowed, () => {
+                operationOwners.set(request.operationId, { owner, resourceId: targetId });
+              });
+              sweepOperations(targetId);
+              return result;
+            }),
+          );
+        } catch (error) {
+          return {
+            kind: 'unknown',
+            operationId: request.operationId,
+            error: databaseFailure(error).error,
+          };
+        }
+      }
       const client: LocalClient = {
+        saveSelected: (request) => save(request, true),
         describeResource(ref) {
           return withResource(ref, (record) => ({
             ok: true,
@@ -456,39 +492,7 @@ export function createLocalServices(
           }
         },
         documents: {
-          async save(input) {
-            const parsed = parseSaveRequest(input);
-            if (!parsed.ok) return { kind: 'not-written', error: parsed.error };
-            const request = parsed.value;
-            if (!authorized(request.target.ref.resourceId))
-              return { kind: 'not-written', error: denied().error };
-            try {
-              const initialized = await ready;
-              if (!initialized.ok) return { kind: 'not-written', error: initialized.error };
-              return await resources.run(request.target.ref.resourceId, () =>
-                writes.run('filesystem', async () => {
-                  if (!authorized(request.target.ref.resourceId))
-                    return { kind: 'not-written' as const, error: denied().error };
-                  const result = await engine.save(request, () => {
-                    if (!authorized(request.target.ref.resourceId)) return false;
-                    operationOwners.set(request.operationId, {
-                      owner,
-                      resourceId: request.target.ref.resourceId,
-                    });
-                    return true;
-                  });
-                  sweepOperations(request.target.ref.resourceId);
-                  return result;
-                }),
-              );
-            } catch (error) {
-              return {
-                kind: 'unknown',
-                operationId: request.operationId,
-                error: databaseFailure(error).error,
-              };
-            }
-          },
+          save: (request) => save(request, false),
           async getOperation(id) {
             if (typeof id !== 'string' || !id)
               return localFailure('invalid-input', 'Некорректный идентификатор операции');

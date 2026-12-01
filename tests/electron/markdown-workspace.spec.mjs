@@ -1,5 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -1181,6 +1181,113 @@ test('P6.3 MG-07: поздний preview прежнего owner игнориру
     });
     await expect(preview.locator('img')).toHaveCount(0);
     await expect(preview).toHaveAttribute('title', 'Нет файла новой вкладки');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.4 MG-08: Save As переносит изображения точного снимка, сохраняет поздний ввод и undo', async () => {
+  const source =
+    '# Исходник\r\n\r\nИмпорт: \r\n\r\n' +
+    '![Кадр][REF] [Ссылка][ref]\r\n\r\n[ref]: <nested/a%20b.png> "Фото"\r\n';
+  const f = await fixture(source, true);
+  try {
+    const targetRoot = join(f.folder, 'destination');
+    const target = join(targetRoot, 'Копия.md');
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const assetsName = 'Заметки.md.assets';
+    const selector = '.workspace-source-editor .cm-content';
+    const content = f.page.locator(selector);
+    await mkdir(targetRoot);
+    await mkdir(join(f.folder, 'nested'));
+    await writeFile(join(f.folder, 'nested', 'a b.png'), png);
+    await content.getByText('Импорт:', { exact: true }).click();
+    await f.page.keyboard.press('End');
+    const imported = Buffer.from(await imageEvent(f.page, selector), 'base64');
+    await expect(content).toContainText('![Изображение]');
+    const [image] = await readdir(join(f.folder, assetsName));
+    const images = [
+      [join(assetsName, image), imported],
+      [join('nested', 'a b.png'), png],
+    ];
+    const savedText = source.replace(
+      'Импорт: ',
+      `Импорт: ![Изображение](${encodeURIComponent(assetsName)}/${image})`,
+    );
+    await f.choose(f.path, target);
+    await f.app.evaluate(({ ipcMain }) => {
+      const channel = 'document:save';
+      const save = ipcMain._invokeHandlers.get(channel);
+      ipcMain.removeHandler(channel);
+      ipcMain.handle(channel, async (...input) => {
+        await new Promise((resolve) => (globalThis.releaseAssetSave = resolve));
+        return save(...input);
+      });
+    });
+    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await expect.poll(() => f.app.evaluate(() => Boolean(globalThis.releaseAssetSave))).toBe(true);
+    await imageEvent(f.page, selector);
+    await expect(
+      f.page.getByText('Дождитесь завершения команды «Сохранить как» перед вставкой изображения'),
+    ).toBeVisible();
+    expect(await readdir(join(f.folder, assetsName))).toEqual([image]);
+    await content.locator('.cm-line').first().click();
+    await f.page.keyboard.press('End');
+    await f.page.keyboard.insertText(' новый');
+    await f.app.evaluate(() => globalThis.releaseAssetSave());
+    await expect(f.page.getByRole('tab', { name: /Копия\.md/ })).toBeVisible();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    await expect(content.locator('.cm-line').first()).toHaveText('# Исходник новый');
+    expect(await readFile(f.path)).toEqual(f.original);
+    expect(await readFile(target)).toEqual(
+      Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(savedText)]),
+    );
+    for (const [path, bytes] of images) {
+      expect(await readFile(join(f.folder, path))).toEqual(bytes);
+      expect(await readFile(join(targetRoot, path))).toEqual(bytes);
+    }
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(content.locator('.cm-line').first()).toHaveText('# Исходник новый');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await f.mode(true);
+    const preview = f.page.locator('.workspace-visual-editor');
+    await expect(preview.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+    await expect(preview.locator('img[alt="Кадр"]')).toHaveAttribute('src', /^blob:/);
+    await f.page.getByRole('button', { name: 'Закрыть Копия.md', exact: true }).click();
+    await expect(f.page.getByRole('tab')).toHaveCount(0);
+    await f.choose(target);
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await expect(f.page.getByRole('tab', { name: 'Копия.md' })).toBeVisible();
+    await f.mode(true);
+    await expect(preview.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+    await expect(preview.locator('img[alt="Кадр"]')).toHaveAttribute('src', /^blob:/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.4 MG-08: ошибка копирования сохраняет текущую вкладку и существующую цель', async () => {
+  const f = await fixture('![x](missing.png)\n');
+  try {
+    const dir = join(f.folder, 'destination');
+    const target = join(dir, 'Копия.md');
+    await mkdir(dir);
+    await writeFile(target, 'protected');
+    await f.choose(f.path, target, 0);
+    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await expect(
+      f.page.getByText('Изображение "missing.png": Файл или его каталог не найден', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(f.page.getByRole('tab', { name: 'Заметки.md' })).toBeVisible();
+    expect(await readFile(target, 'utf8')).toBe('protected');
+    expect(await readFile(f.path)).toEqual(f.original);
   } finally {
     await f.cleanup();
   }

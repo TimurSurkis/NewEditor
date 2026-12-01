@@ -24,6 +24,8 @@ import { createLocalServices } from '../../src/platform/desktop/main/persistence
 import type { LocalOptions } from '../../src/platform/desktop/main/persistence/local-services';
 import { createFileWriter } from '../../src/platform/desktop/main/persistence/file-writer';
 import { createFileReader } from '../../src/platform/desktop/main/persistence/file-reader';
+import { createLocalRepository } from '../../src/platform/desktop/main/persistence/repository';
+import { createSaveJournal } from '../../src/platform/desktop/main/persistence/save-journal';
 
 function value<T>(result: Result<T, PortError>): T {
   if (!result.ok) assert.fail(JSON.stringify(result.error));
@@ -89,6 +91,66 @@ async function fixture(
     count,
   };
 }
+
+test('запрос переноса без подтверждённого выбора отклоняется без записи', async (t) => {
+  const f = await fixture(t);
+  const sourcePath = join(f.folder, 'source.md');
+  const targetPath = join(f.folder, 'target.md');
+  await writeFile(sourcePath, '![x](a.png)');
+  const source = value(await f.client.registerPath(sourcePath, 'open'));
+  const target = value(await f.client.registerPath(targetPath, 'save-target'));
+  const result = await f.client.documents.save({
+    operationId: 'transfer-no-selection',
+    documentId: 'document',
+    format: 'markdown',
+    target: { ref: target, expectedRevision: null },
+    snapshot: { text: '![x](a.png)', fileMetadata: { encoding: 'utf-8', bom: false } },
+    access: null,
+    source,
+  });
+  notWritten(result, 'permission-denied');
+  assert.equal(await readFile(sourcePath, 'utf8'), '![x](a.png)');
+  await assert.rejects(readFile(targetPath), { code: 'ENOENT' });
+  assert.equal(
+    value(await f.client.documents.getOperation('transfer-no-selection')).kind,
+    'missing',
+  );
+});
+
+test('журнал сохраняет источник переноса и обнаруживает подмену запроса', async (t) => {
+  const f = await fixture(t);
+  const sourcePath = join(f.folder, 'source.md');
+  const targetPath = join(f.folder, 'target.md');
+  await writeFile(sourcePath, '![x](a.png)');
+  const source = value(await f.client.registerPath(sourcePath, 'open'));
+  const target = value(await f.client.registerPath(targetPath, 'save-target'));
+  const request: SaveRequest = {
+    operationId: 'transfer-journal',
+    documentId: 'document',
+    format: 'markdown',
+    target: { ref: target, expectedRevision: null },
+    snapshot: { text: '![x](a.png)', fileMetadata: { encoding: 'utf-8', bom: false } },
+    access: null,
+    source,
+  };
+  const repo = createLocalRepository(
+    f.database.connection,
+    () => 'unused',
+    () => 1,
+  );
+  const journal = createSaveJournal(f.database.connection, repo, () => 1);
+  journal.prepare(request, null, null);
+  assert.deepEqual(journal.get(request.operationId)?.request, request);
+  const row = f.database.connection
+    .prepare('SELECT request_json FROM save_operations WHERE operation_id = ?')
+    .get(request.operationId) as { request_json: string };
+  const stored = JSON.parse(row.request_json) as { request: { source: { resourceId: string } } };
+  stored.request.source.resourceId = 'tampered';
+  f.database.connection
+    .prepare('UPDATE save_operations SET request_json = ? WHERE operation_id = ?')
+    .run(JSON.stringify(stored), request.operationId);
+  assert.throws(() => journal.get(request.operationId), /целостность/);
+});
 
 test('прежнее внешнее состояние и неоткрытая Save As цель добавляются перед новым снимком', async (t) => {
   const f = await fixture(t);

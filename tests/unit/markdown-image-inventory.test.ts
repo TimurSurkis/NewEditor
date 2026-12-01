@@ -21,6 +21,11 @@ it('не принимает code, HTML и неиспользуемые опре�
   expect(markdownImageInventory(parseMarkdown(source))).toEqual({ local: [], other: [] });
 });
 
+it('использует нормализацию GFM, не отождествляя обычный и неразрывный пробелы', () => {
+  const source = '![x][a\u00a0b]\n\n[a b]: unused.png\n[a\u00a0b]: chosen.png';
+  expect(markdownImageInventory(parseMarkdown(source)).local).toEqual(['chosen.png']);
+});
+
 it('отделяет адреса, которые resolver не принимает, не загружая их', () => {
   const source =
     '![a](https://example.test/a.png) ![b](../outside.png) ![c](data:image/png;base64,abc) ' +

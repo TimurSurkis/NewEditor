@@ -6,6 +6,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   symlink,
   truncate,
@@ -13,7 +14,7 @@ import {
 } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 import { createFileIpc } from '../../src/platform/desktop/main/file-ipc';
@@ -309,6 +310,185 @@ const saveDialogs = (path: string | null): FileDialogs => ({
   async confirmClose() {
     return 'cancel';
   },
+});
+
+const transferPng = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=',
+  'base64',
+);
+
+async function transferFixture(t: TestContext, options?: LocalOptions) {
+  const f = await fixture(t, options);
+  const from = join(f.folder, 'source');
+  const to = join(f.folder, 'target');
+  await mkdir(join(from, 'nested'), { recursive: true });
+  await mkdir(to);
+  const path = join(from, 'source.md');
+  const target = join(to, 'copy.md');
+  const text = '![a](nested/a.png) ![b][id] [shared][id]\r\n\r\n[id]: <nested/b%20c.png> "title"';
+  await writeFile(path, 'old');
+  await writeFile(join(from, 'nested', 'a.png'), transferPng);
+  await writeFile(join(from, 'nested', 'b c.png'), transferPng);
+  const ipc = createFileIpc(f.client, async () => [path], saveDialogs(target));
+  const source = value(await ipc.pickOpen(null))!.documents[0]!.ref;
+  const loaded = value(await ipc.loadDocument({ ref: source }));
+  const pick = async (operationId: string) => {
+    const selection = value(
+      await ipc.pickSave({ suggestedName: 'copy.md', format: 'markdown', current: source }),
+    )!;
+    return {
+      ...saveInput(selection.target, text),
+      operationId,
+      source,
+      documentId: loaded.documentId,
+      format: 'markdown' as const,
+    };
+  };
+  return { ...f, from, to, path, target, ipc, pick, text, source };
+}
+
+test('Markdown Save As: подтверждённый выбор, точное копирование и повтор того же запроса', async (t) => {
+  const f = await transferFixture(t);
+  const input = await f.pick('image-transfer');
+  const { selectionId, ...target } = input.target;
+  assert.ok(selectionId);
+  assert.equal((await f.ipc.saveDocument({ ...input, target })).kind, 'not-written');
+  assert.equal(
+    (await f.ipc.saveDocument({ ...saveInput(input.target, f.text), format: 'markdown' })).kind,
+    'not-written',
+  );
+  const foreign = createFileIpc(f.services.createClient({}), async () => null);
+  assert.equal((await foreign.saveDocument(input)).kind, 'not-written');
+  const outcome = await f.ipc.saveDocument(input);
+  assert.equal(outcome.kind, 'saved', JSON.stringify(outcome));
+  assert.equal(await readFile(f.target, 'utf8'), f.text);
+  assert.equal(await readFile(f.path, 'utf8'), 'old');
+  for (const name of ['a.png', 'b c.png'])
+    assert.deepEqual(await readFile(join(f.to, 'nested', name)), transferPng);
+  await rm(join(f.from, 'nested'), { recursive: true });
+  await f.pick('later-selection');
+  assert.deepEqual(await f.ipc.saveDocument(input), outcome);
+  assert.equal(
+    (await f.ipc.saveDocument({ ...input, operationId: 'stolen-selection' })).kind,
+    'not-written',
+  );
+  const journal = f.database.connection.prepare(
+    'SELECT request_json FROM save_operations WHERE operation_id = ?',
+  );
+  assert.doesNotMatch(JSON.stringify(journal.get(input.operationId)), /selectionId/);
+});
+
+test('Markdown Save As: отказ при занятом пути или ссылке не публикует подготовленные файлы', async (t) => {
+  const f = await transferFixture(t);
+  await mkdir(join(f.to, 'nested'));
+  const occupied = join(f.to, 'nested', 'b c.png');
+  const otherBytes = Buffer.concat([transferPng, Buffer.from('different')]);
+  await writeFile(occupied, otherBytes);
+  await writeFile(f.target, 'protected');
+  const blocked = await f.ipc.saveDocument(await f.pick('collision'));
+  assert.equal(blocked.kind, 'not-written', JSON.stringify(blocked));
+  if (blocked.kind === 'not-written') assert.match(blocked.error.message, /b%20c.png/);
+  assert.equal(await readFile(f.target, 'utf8'), 'protected');
+  assert.deepEqual(await readdir(join(f.to, 'nested')), ['b c.png']);
+  assert.deepEqual(await readFile(occupied), otherBytes);
+  if (process.platform !== 'win32') {
+    await rm(occupied);
+    await symlink(join(f.from, 'nested', 'b c.png'), occupied);
+    const refused = await f.ipc.saveDocument(await f.pick('symlink'));
+    assert.equal(refused.kind, 'not-written', JSON.stringify(refused));
+    assert.deepEqual(await readdir(join(f.to, 'nested')), ['b c.png']);
+  }
+});
+
+test('Markdown Save As: частичная публикация, повтор и восстановление подтверждённой записи', async (t) => {
+  let fail = true;
+  const io = createFileWriter();
+  const f = await transferFixture(t, {
+    fileIO: {
+      ...io,
+      async syncDirectory(path) {
+        if (fail && path.endsWith('.neweditor-sync')) throw new Error('injected sync failure');
+        await io.syncDirectory(path);
+      },
+    },
+  });
+  const input = await f.pick('partial-image-transfer');
+  const outcome = await f.ipc.saveDocument(input);
+  assert.equal(outcome.kind, 'not-written', JSON.stringify(outcome));
+  await assert.rejects(readFile(f.target), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(join(f.to, 'nested')), ['a.png', 'b c.png']);
+  assert.deepEqual(await f.ipc.saveDocument(input), outcome);
+  fail = false;
+  f.database.connection.exec(
+    "CREATE TRIGGER fail_transfer_history BEFORE INSERT ON saved_versions WHEN NEW.origin = 'save' BEGIN SELECT RAISE(ABORT, 'test'); END;",
+  );
+  const retry = await f.pick('retry-image-transfer');
+  assert.equal((await f.ipc.saveDocument(retry)).kind, 'history-pending');
+  assert.equal(await readFile(f.target, 'utf8'), f.text);
+  await rm(join(f.from, 'nested'), { recursive: true });
+  f.database.connection.exec('DROP TRIGGER fail_transfer_history');
+  assert.equal((await f.ipc.reconcileOperation({ operationId: retry.operationId })).kind, 'saved');
+});
+
+test('Markdown Save As: новая ревизия цели после копирования возвращает конфликт', async (t) => {
+  const io = createFileWriter();
+  let changedPath: string | null = null;
+  const f = await transferFixture(t, {
+    fileIO: {
+      ...io,
+      async syncDirectory(path) {
+        await io.syncDirectory(path);
+        if (changedPath && path.endsWith('.neweditor-sync')) {
+          await writeFile(changedPath, 'external', { flag: 'wx' });
+          changedPath = null;
+        }
+      },
+    },
+  });
+  const input = await f.pick('late-external');
+  changedPath = f.target;
+  const result = await f.ipc.saveDocument(input);
+  assert.equal(result.kind, 'conflict', JSON.stringify(result));
+  assert.equal(await readFile(f.target, 'utf8'), 'external');
+  assert.equal(await readFile(f.path, 'utf8'), 'old');
+  assert.deepEqual(await readFile(join(f.to, 'nested', 'a.png')), transferPng);
+  assert.deepEqual(await f.ipc.saveDocument(input), result);
+  assert.equal(value(await f.client.history.list(input.target.ref, null)).length, 0);
+});
+
+test('Markdown Save As: подмена каталога после публикации вложений не записывает Markdown', async (t) => {
+  const io = createFileWriter();
+  let destination: string | null = null;
+  const f = await transferFixture(t, {
+    fileIO: {
+      ...io,
+      async syncDirectory(path) {
+        await io.syncDirectory(path);
+        if (destination && (await realpath(dirname(path))) === destination) {
+          await rename(destination, `${destination}-moved`);
+          await mkdir(destination);
+          destination = null;
+        }
+      },
+    },
+  });
+  destination = join(f.to, 'nested');
+  const input = await f.pick('changed-directory');
+  const result = await f.ipc.saveDocument(input);
+  assert.equal(result.kind, 'not-written', JSON.stringify(result));
+  await assert.rejects(readFile(f.target), { code: 'ENOENT' });
+  assert.deepEqual(await readdir(join(f.to, 'nested')), []);
+  assert.deepEqual(await readFile(join(f.to, 'nested-moved', 'a.png')), transferPng);
+});
+
+test('Markdown Save As: удалённый исходник не мешает переносу доступных изображений', async (t) => {
+  const f = await transferFixture(t);
+  await rm(f.path);
+  const outcome = await f.ipc.saveDocument(await f.pick('deleted-source'));
+  assert.equal(outcome.kind, 'saved', JSON.stringify(outcome));
+  assert.equal(await readFile(f.target, 'utf8'), f.text);
+  assert.deepEqual(await readFile(join(f.to, 'nested', 'a.png')), transferPng);
+  await assert.rejects(readFile(f.path), { code: 'ENOENT' });
 });
 
 test('watch IPC: полномочия/DTO/чужая отписка и дубликат проверяются без наблюдения чужого файла', async (t) => {

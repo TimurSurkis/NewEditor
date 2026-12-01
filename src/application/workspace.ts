@@ -27,6 +27,8 @@ export interface WorkspaceTab {
   readonly view: SessionView;
   readonly closing: boolean;
   readonly saving: boolean;
+  readonly savingAs: boolean;
+  readonly saveAsGeneration: number;
   readonly externalError: string | null;
 }
 export interface WorkspaceSnapshot {
@@ -139,15 +141,21 @@ export function createWorkspaceApplication(
     publish({
       tabs: Object.freeze([
         ...snapshot.tabs,
-        Object.freeze({ id, name, view, closing: false, saving: false, externalError: null }),
+        Object.freeze({
+          id,
+          name,
+          view,
+          closing: false,
+          saving: false,
+          savingAs: false,
+          saveAsGeneration: 0,
+          externalError: null,
+        }),
       ]),
       activeId: activate ? id : snapshot.activeId,
     });
   };
-  const updateTab = (
-    id: string,
-    changes: Partial<Pick<WorkspaceTab, 'name' | 'saving' | 'closing' | 'externalError'>>,
-  ) =>
+  const updateTab = (id: string, changes: Partial<Omit<WorkspaceTab, 'id' | 'view'>>) =>
     publish({
       tabs: Object.freeze(
         snapshot.tabs.map((tab) => (tab.id === id ? Object.freeze({ ...tab, ...changes }) : tab)),
@@ -386,11 +394,15 @@ export function createWorkspaceApplication(
           return null;
         } finally {
           saves.delete(id);
-          updateTab(id, { saving: false });
+          updateTab(id, { saving: false, savingAs: false });
         }
       });
       saves.set(id, task);
-      updateTab(id, { saving: true });
+      const tab = snapshot.tabs.find((tab) => tab.id === id);
+      updateTab(id, {
+        saving: true,
+        ...(saveAs && tab ? { savingAs: true, saveAsGeneration: tab.saveAsGeneration + 1 } : {}),
+      });
       return task;
     },
     async reconcile(id) {

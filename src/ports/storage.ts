@@ -21,6 +21,7 @@ export interface LoadedDocument {
 export interface SaveTarget {
   readonly ref: StorageRef;
   readonly expectedRevision: StorageRevision | null;
+  readonly selectionId?: string;
 }
 export interface LeaseHandle {
   readonly token: string;
@@ -33,6 +34,7 @@ export interface SaveRequest {
   readonly target: SaveTarget;
   readonly snapshot: DocumentSnapshot;
   readonly access: LeaseHandle | null;
+  readonly source?: StorageRef;
 }
 export interface SaveReceipt {
   readonly operationId: OperationId;

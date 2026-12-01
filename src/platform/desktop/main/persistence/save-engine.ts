@@ -17,6 +17,7 @@ import type { FileWriteIO } from './file-writer';
 import type { LocalRepository, ResourceRecord } from './repository';
 import type { JournalOperation, SaveJournal } from './save-journal';
 import { requestHash } from './save-data';
+import { prepareAssetTransfer } from './transfer-assets';
 
 const failed = (error: PortError): CommitOutcome => ({ kind: 'not-written', error });
 const error = (message: string): PortError => ({ code: 'io-error', message, retryable: true });
@@ -133,12 +134,17 @@ export function createSaveEngine(
     return false;
   }
 
-  async function save(request: SaveRequest, accepted: () => boolean): Promise<SaveResult> {
+  async function save(
+    request: SaveRequest,
+    allowed: () => boolean,
+    onAccepted: () => void,
+  ): Promise<SaveResult> {
     let operation: JournalOperation | undefined;
     let publicationStarted = false;
     let receipt: SaveReceipt | undefined;
     let record: ResourceRecord | undefined;
     let lookupComplete = false;
+    let transfer: Awaited<ReturnType<typeof prepareAssetTransfer>> = null;
     try {
       const cached = journal.get(request.operationId);
       lookupComplete = true;
@@ -178,8 +184,9 @@ export function createSaveEngine(
         return failed(
           localFailure('busy', 'В реестре обнаружена неоднозначная цель записи', true).error,
         );
-      if (!accepted())
+      if (!allowed())
         return failed(localFailure('permission-denied', 'Владелец доступа уже закрыт').error);
+      onAccepted();
       const sameState =
         old &&
         equalSnapshots(old.snapshot, request.snapshot) &&
@@ -190,6 +197,20 @@ export function createSaveEngine(
         old,
         sameState ? null : `.neweditor-${randomUUID()}.tmp`,
       );
+      if (request.source) {
+        const source = repository.get(request.source.resourceId);
+        if (!source || source.format !== 'markdown')
+          throw Object.assign(new Error('Недоступный источник переноса'), {
+            portError: localFailure('permission-denied', 'Недоступный источник переноса').error,
+          });
+        transfer = await prepareAssetTransfer(
+          request.snapshot.text,
+          source.canonicalPath,
+          record.canonicalPath,
+          allowed,
+          io.syncDirectory,
+        );
+      }
       if (operation.tempName) {
         const identity = await io.prepare(
           record.canonicalPath,
@@ -216,6 +237,25 @@ export function createSaveEngine(
           portError: writable.error,
         });
       if (await aliases(record)) throw new Error('Обнаружен алиас цели');
+      if (transfer) {
+        // Recovery can confirm the Markdown without reopening its source only after this step.
+        await transfer.publish();
+        await transfer.verify();
+        const actual = await current(record);
+        if (!actual.ok)
+          throw Object.assign(new Error('Ошибка повторной сверки'), { portError: actual.error });
+        if ((actual.value?.storageRevision ?? null) !== operation.oldRevision) {
+          await clean(record, operation);
+          return journal.settle(request, {
+            kind: 'conflict',
+            actualRevision: actual.value?.storageRevision ?? null,
+          });
+        }
+      }
+      if (request.source && !allowed())
+        throw Object.assign(new Error('Владелец доступа закрыт'), {
+          portError: localFailure('permission-denied', 'Владелец доступа уже закрыт').error,
+        });
       journal.replacing(operation);
       if (operation.tempName) {
         publicationStarted = true;
@@ -279,6 +319,8 @@ export function createSaveEngine(
         }
       }
       return outcome;
+    } finally {
+      await transfer?.close();
     }
   }
   return { save, reconcile };

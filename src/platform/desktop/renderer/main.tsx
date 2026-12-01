@@ -38,6 +38,14 @@ if (storage.assets)
   editor.setAssets(
     createDocumentAssets(documents, storage.assets),
     async (id) => (await workspace.save(id))?.kind === 'saved',
+    (id) => {
+      const tab = workspace.getSnapshot().tabs.find((item) => item.id === id);
+      const save = tab?.view.save;
+      const unresolved =
+        (save?.kind === 'unknown' || save?.kind === 'history-pending') &&
+        Boolean(save.attempt.request.source);
+      return { busy: Boolean(tab?.savingAs || unresolved), generation: tab?.saveAsGeneration ?? 0 };
+    },
   );
 editor.setLinkOpener(async (id, url) => {
   const document = documents.getSnapshot(id)?.edit.document;

@@ -48,6 +48,7 @@
 - [Контракты модулей](specifications/spec-module-contracts.md) — сценарии приложения, порты, DTO, ошибки и локальный IPC.
 - [Локальное хранение](specifications/spec-local-persistence.md) — идентичность файлов, кодировки, SQLite, журнал, история и черновики; спецификация P4 перед реализацией.
 - [Десктопный UI и файловый IPC](specifications/spec-desktop-ui.md) — вкладки, исходный редактор, IME, поиск/замена, сохранение, безопасное закрытие и сравнение внешних изменений.
+- [Компоновка Desktop v1](specifications/spec-desktop-interface.md) — черновик согласования новой структуры рабочего окна.
 - [Прогресс десктопного UI P5](trackers/track-desktop-ui.md) — открытие/редактирование/сохранение файлов, внешние изменения, проверки IPC/GUI и итоговая сквозная приёмка TXT на Linux.
 - [Прогресс локального хранения P4](trackers/track-local-persistence.md) — реестр, полный DocumentStore, журнал/история, черновики/наблюдение, SIGKILL и итоговая приёмка Linux.
 - [Каркас Electron P1](specifications/spec-desktop-bootstrap.md) — запуск, безопасность, служебная SQLite, сборка и проверки.

@@ -76,6 +76,7 @@ export interface SourceView {
   readonly error: string | null;
   readonly pending: string | null;
   readonly searchOpen: boolean;
+  readonly replaceOpen: boolean;
   readonly query: string;
   readonly replacement: string;
   readonly matchCase: boolean;
@@ -105,6 +106,7 @@ const empty: SourceView = Object.freeze({
   error: null,
   pending: null,
   searchOpen: false,
+  replaceOpen: false,
   query: '',
   replacement: '',
   matchCase: false,
@@ -919,7 +921,9 @@ export class WorkspaceEditor {
   }
   setSearch(
     id: string,
-    changes: Partial<Pick<SourceView, 'searchOpen' | 'query' | 'replacement' | 'matchCase'>>,
+    changes: Partial<
+      Pick<SourceView, 'searchOpen' | 'replaceOpen' | 'query' | 'replacement' | 'matchCase'>
+    >,
   ): void {
     const entry = this.entry(id);
     if (!entry) return;

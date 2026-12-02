@@ -364,7 +364,7 @@ test('P5.3: отмена/подтверждение Save As, точные пер
     await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
     await f.append('Z');
     await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
-    await expect(f.page.getByRole('tab', { name: /^source.txt/ })).toContainText('●');
+    await expect(f.page.getByRole('tab', { name: /^source.txt/ })).toContainText('*');
     expect(await readFile(target, 'utf8')).toBe('preimage');
     await f.configure({ savePaths: [target], overwrite: true });
     await f.content().press('ControlOrMeta+Shift+s');
@@ -372,7 +372,7 @@ test('P5.3: отмена/подтверждение Save As, точные пер
     expect(await readFile(target, 'utf8')).toBe(text + 'Z');
     expect(await readFile(source, 'utf8')).toBe(text);
     await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await expect(f.page.getByRole('tab', { name: /^target.txt/ })).toContainText('●');
+    await expect(f.page.getByRole('tab', { name: /^target.txt/ })).toContainText('*');
   } finally {
     await f.cleanup();
   }
@@ -389,7 +389,7 @@ test('P5.3: изменение цели во время подтверждени
     await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
     await expect(f.page.getByRole('alert')).toContainText('Цель изменилась');
     expect(await readFile(path, 'utf8')).toBe('external during confirmation');
-    await expect(f.page.getByRole('tab', { name: /^Без имени 1.txt/ })).toContainText('●');
+    await expect(f.page.getByRole('tab', { name: /^Без имени 1.txt/ })).toContainText('*');
   } finally {
     await f.cleanup();
   }

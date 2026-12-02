@@ -21,11 +21,36 @@
 .workspace-recovery li + li {
   margin-top: 6px;
 }
+.workspace-tab-row {
+  display: flex;
+  min-width: 0;
+  background: #e9edf3;
+  border-bottom: 1px solid #dfe3e9;
+}
 .workspace-tabs {
   display: flex;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
-  border-bottom: 1px solid #dfe3e9;
   background: #e9edf3;
+}
+.workspace-add-tab {
+  position: relative;
+}
+.workspace-add-tab summary {
+  cursor: pointer;
+  padding: 10px 16px;
+  list-style: none;
+}
+.workspace-add-tab > div {
+  position: absolute;
+  right: 0;
+  z-index: 3;
+  display: grid;
+  min-width: 180px;
+  padding: 4px;
+  background: white;
+  border: 1px solid #ccd3df;
 }
 .workspace-tab {
   display: flex;
@@ -71,6 +96,20 @@
   padding: 48px 24px;
   text-align: center;
 }
+.workspace-empty-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.document-statistics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 8px 24px;
+  border-top: 1px solid #dfe3e9;
+  font-size: 13px;
+}
 .workspace-errors {
   margin: 0 24px 12px;
   padding: 12px;
@@ -92,6 +131,13 @@
   display: flex;
   align-items: center;
   gap: 4px;
+}
+.source-replacement {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 .source-search textarea {
   min-height: 30px;

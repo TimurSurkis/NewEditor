@@ -5,6 +5,7 @@ import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { SourcePanel } from './SourcePanel';
 import { VersionHistory } from './VersionHistory';
 import { DraftRecoveryPanel } from './DraftRecoveryPanel';
+import { DocumentStatistics } from './DocumentStatistics';
 
 export function Workspace({
   workspace,
@@ -41,7 +42,10 @@ export function Workspace({
           (['f', 'h'].includes(event.key.toLowerCase()) || ['KeyF', 'KeyH'].includes(event.code))
         ) {
           event.preventDefault();
-          editor.setSearch(active.id, { searchOpen: true });
+          editor.setSearch(active.id, {
+            searchOpen: true,
+            replaceOpen: event.key.toLowerCase() === 'h' || event.code === 'KeyH',
+          });
           event.currentTarget
             .querySelector<HTMLTextAreaElement>('textarea[aria-label="Найти"]')
             ?.focus();
@@ -52,24 +56,30 @@ export function Workspace({
       }}
     >
       <div className="workspace-toolbar" aria-label="Команды документов">
-        <button
-          disabled={state.transitioning || state.ending}
-          onClick={() => void workspace.create('txt')}
-        >
-          Новый TXT
-        </button>
-        <button
-          disabled={state.transitioning || state.ending}
-          onClick={() => void workspace.create('markdown')}
-        >
-          Новый Markdown
-        </button>
-        <button
-          disabled={state.opening || state.transitioning || state.ending}
-          onClick={() => void workspace.open()}
-        >
-          {state.opening ? 'Открытие…' : 'Открыть…'}
-        </button>
+        {state.tabs.length > 0 && (
+          <button
+            disabled={state.transitioning || state.ending}
+            onClick={() => void workspace.create('txt')}
+          >
+            Новый TXT
+          </button>
+        )}
+        {state.tabs.length > 0 && (
+          <button
+            disabled={state.transitioning || state.ending}
+            onClick={() => void workspace.create('markdown')}
+          >
+            Новый Markdown
+          </button>
+        )}
+        {state.tabs.length > 0 && (
+          <button
+            disabled={state.opening || state.transitioning || state.ending}
+            onClick={() => void workspace.open()}
+          >
+            {state.opening ? 'Открытие…' : 'Открыть…'}
+          </button>
+        )}
         <button disabled={state.ending} onClick={() => void workspace.refreshExternal()}>
           Проверить изменения
         </button>
@@ -128,48 +138,75 @@ export function Workspace({
       )}
       {state.tabs.length > 0 ? (
         <>
-          <div role="tablist" aria-label="Вкладки документов" className="workspace-tabs">
-            {state.tabs.map((tab, index) => (
-              <div className="workspace-tab" key={tab.id}>
+          <div className="workspace-tab-row">
+            <div role="tablist" aria-label="Вкладки документов" className="workspace-tabs">
+              {state.tabs.map((tab, index) => (
+                <div className="workspace-tab" key={tab.id}>
+                  <button
+                    role="tab"
+                    id={`tab-${tab.id}`}
+                    aria-selected={tab.id === state.activeId}
+                    aria-controls={`panel-${tab.id}`}
+                    tabIndex={tab.id === state.activeId ? 0 : -1}
+                    disabled={tab.closing || state.transitioning || state.ending}
+                    title={`${tab.name} · ${tab.view.edit.document.location?.resourceId ?? 'Новый документ'}`}
+                    onClick={() => void workspace.select(tab.id)}
+                    onKeyDown={(event) => {
+                      const next =
+                        event.key === 'ArrowRight'
+                          ? (index + 1) % state.tabs.length
+                          : event.key === 'ArrowLeft'
+                            ? (index + state.tabs.length - 1) % state.tabs.length
+                            : event.key === 'Home'
+                              ? 0
+                              : event.key === 'End'
+                                ? state.tabs.length - 1
+                                : null;
+                      if (next === null) return;
+                      event.preventDefault();
+                      const target = state.tabs[next]!;
+                      void workspace.select(target.id);
+                      document.getElementById(`tab-${target.id}`)?.focus();
+                    }}
+                  >
+                    {tab.name}
+                    {tab.view.isDirty && <span aria-label="Есть несохранённые изменения"> *</span>}
+                  </button>
+                  <button
+                    aria-label={`Закрыть ${tab.name}`}
+                    disabled={tab.closing || tab.saving || state.transitioning || state.ending}
+                    onClick={() => void workspace.close(tab.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            <details className="workspace-add-tab">
+              <summary aria-label="Новый документ" title="Новый документ">
+                +
+              </summary>
+              <div>
                 <button
-                  role="tab"
-                  id={`tab-${tab.id}`}
-                  aria-selected={tab.id === state.activeId}
-                  aria-controls={`panel-${tab.id}`}
-                  tabIndex={tab.id === state.activeId ? 0 : -1}
-                  disabled={tab.closing || state.transitioning || state.ending}
-                  title={`${tab.name} · ${tab.view.edit.document.location?.resourceId ?? 'Новый документ'}`}
-                  onClick={() => void workspace.select(tab.id)}
-                  onKeyDown={(event) => {
-                    const next =
-                      event.key === 'ArrowRight'
-                        ? (index + 1) % state.tabs.length
-                        : event.key === 'ArrowLeft'
-                          ? (index + state.tabs.length - 1) % state.tabs.length
-                          : event.key === 'Home'
-                            ? 0
-                            : event.key === 'End'
-                              ? state.tabs.length - 1
-                              : null;
-                    if (next === null) return;
-                    event.preventDefault();
-                    const target = state.tabs[next]!;
-                    void workspace.select(target.id);
-                    document.getElementById(`tab-${target.id}`)?.focus();
+                  disabled={state.transitioning || state.ending}
+                  onClick={(event) => {
+                    event.currentTarget.closest('details')?.removeAttribute('open');
+                    void workspace.create('txt');
                   }}
                 >
-                  {tab.name}
-                  {tab.view.isDirty && <span aria-label="Есть несохранённые изменения"> ●</span>}
+                  Новый TXT
                 </button>
                 <button
-                  aria-label={`Закрыть ${tab.name}`}
-                  disabled={tab.closing || tab.saving || state.transitioning || state.ending}
-                  onClick={() => void workspace.close(tab.id)}
+                  disabled={state.transitioning || state.ending}
+                  onClick={(event) => {
+                    event.currentTarget.closest('details')?.removeAttribute('open');
+                    void workspace.create('markdown');
+                  }}
                 >
-                  ×
+                  Новый Markdown
                 </button>
               </div>
-            ))}
+            </details>
           </div>
           {active && (
             <section
@@ -310,6 +347,11 @@ export function Workspace({
                   </div>
                 </section>
               )}
+              <DocumentStatistics
+                id={active.id}
+                text={active.view.edit.document.text}
+                editor={editor}
+              />
             </section>
           )}
         </>
@@ -317,6 +359,26 @@ export function Workspace({
         <section className="workspace-empty">
           <h1>Нет открытых документов</h1>
           <p>Создайте TXT или Markdown либо откройте локальный файл.</p>
+          <div className="workspace-empty-actions">
+            <button
+              disabled={state.opening || state.transitioning || state.ending}
+              onClick={() => void workspace.open()}
+            >
+              {state.opening ? 'Открытие…' : 'Открыть…'}
+            </button>
+            <button
+              disabled={state.transitioning || state.ending}
+              onClick={() => void workspace.create('txt')}
+            >
+              Новый TXT
+            </button>
+            <button
+              disabled={state.transitioning || state.ending}
+              onClick={() => void workspace.create('markdown')}
+            >
+              Новый Markdown
+            </button>
+          </div>
         </section>
       )}
     </main>

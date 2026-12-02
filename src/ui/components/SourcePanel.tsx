@@ -46,7 +46,10 @@ export function SourcePanel({
           (['f', 'h'].includes(event.key.toLowerCase()) || ['KeyF', 'KeyH'].includes(event.code))
         ) {
           event.preventDefault();
-          editor.setSearch(id, { searchOpen: true });
+          editor.setSearch(id, {
+            searchOpen: true,
+            replaceOpen: event.key.toLowerCase() === 'h' || event.code === 'KeyH',
+          });
           query.current?.focus();
         } else if (event.key === 'F3') {
           event.preventDefault();
@@ -54,6 +57,7 @@ export function SourcePanel({
         } else if (event.key === 'Escape' && state.searchOpen) {
           event.preventDefault();
           editor.setSearch(id, { searchOpen: false });
+          editor.focusDocument(id);
         }
       }}
     >
@@ -79,7 +83,9 @@ export function SourcePanel({
         <button disabled={state.busy || !state.editable} onClick={() => void editor.selectAll(id)}>
           Выделить всё
         </button>
-        <button onClick={() => editor.setSearch(id, { searchOpen: !state.searchOpen })}>
+        <button
+          onClick={() => editor.setSearch(id, { searchOpen: !state.searchOpen, replaceOpen: true })}
+        >
           Поиск и замена
         </button>
         {state.composing && <span role="status">Композиция: завершите ввод для перехода</span>}
@@ -100,15 +106,6 @@ export function SourcePanel({
               aria-label="Найти"
               value={state.query}
               onChange={(event) => editor.setSearch(id, { query: event.target.value })}
-            />
-          </label>
-          <label>
-            Заменить на
-            <textarea
-              rows={1}
-              aria-label="Заменить на"
-              value={state.replacement}
-              onChange={(event) => editor.setSearch(id, { replacement: event.target.value })}
             />
           </label>
           <label>
@@ -134,18 +131,31 @@ export function SourcePanel({
           >
             Следующее
           </button>
-          <button
-            disabled={!state.matches || state.busy || !state.editable}
-            onClick={() => void editor.replace(id)}
-          >
-            Заменить
-          </button>
-          <button
-            disabled={!state.matches || state.busy || !state.editable}
-            onClick={() => void editor.replace(id, true)}
-          >
-            Заменить всё
-          </button>
+          {state.replaceOpen && (
+            <div className="source-replacement">
+              <label>
+                Заменить на
+                <textarea
+                  rows={1}
+                  aria-label="Заменить на"
+                  value={state.replacement}
+                  onChange={(event) => editor.setSearch(id, { replacement: event.target.value })}
+                />
+              </label>
+              <button
+                disabled={!state.matches || state.busy || !state.editable}
+                onClick={() => void editor.replace(id)}
+              >
+                Заменить
+              </button>
+              <button
+                disabled={!state.matches || state.busy || !state.editable}
+                onClick={() => void editor.replace(id, true)}
+              >
+                Заменить всё
+              </button>
+            </div>
+          )}
         </section>
       )}
       {state.error && (

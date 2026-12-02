@@ -45,6 +45,32 @@ async function fixture() {
   return { folder, app, page, choose, close, forceClose };
 }
 
+test('Компоновка: статистика и создание вкладки через плюс', async () => {
+  const f = await fixture();
+  try {
+    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    const source = f.page.locator('.workspace-source-editor .cm-content');
+    await source.click();
+    await f.page.keyboard.insertText('Привет мир');
+    const statistics = f.page.getByLabel('Статистика документа');
+    await expect(statistics).toContainText('2 слов');
+    await expect(statistics).toContainText('10 символов');
+    await expect(statistics).toContainText('Строка 1, столбец 11');
+    await expect(f.page.getByRole('tab', { selected: true })).toContainText('*');
+    await f.page.getByLabel('Новый документ', { exact: true }).click();
+    await f.page
+      .locator('.workspace-add-tab')
+      .getByRole('button', { name: 'Новый Markdown' })
+      .click();
+    await expect(f.page.getByRole('tab')).toHaveCount(2);
+    await expect(statistics).toContainText('0 символов');
+    await f.page.getByRole('tab', { name: /^Без имени 1.txt/ }).click();
+    await expect(statistics).toContainText('10 символов');
+  } finally {
+    await f.forceClose();
+  }
+});
+
 test('P5.1: новые TXT/MD, переключение/закрытие вкладок и отдельный прототип', async () => {
   const f = await fixture();
   try {
@@ -235,7 +261,7 @@ test('P5.2: ввод, выделение, undo/redo двух вкладок и �
     await content().click();
     await content().press('ControlOrMeta+End');
     await f.page.keyboard.insertText('X');
-    await expect(f.page.getByRole('tab', { name: /^mixed.txt/ })).toContainText('●');
+    await expect(f.page.getByRole('tab', { name: /^mixed.txt/ })).toContainText('*');
     await content().press('ControlOrMeta+z');
     await expect(f.page.getByRole('tab', { name: 'mixed.txt', exact: true })).toBeVisible();
     await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
@@ -282,10 +308,16 @@ test('P5.2: буквальный поиск, регистр, многостро�
     const content = f.page.locator('.workspace-source-editor .cm-content');
     await f.page.getByRole('tab', { selected: true }).focus();
     await f.page.getByRole('tab', { selected: true }).press('ControlOrMeta+f');
+    await expect(f.page.getByLabel('Заменить на', { exact: true })).toHaveCount(0);
+    await f.page.getByLabel('Найти', { exact: true }).press('Escape');
+    await expect(f.page.getByLabel('Найти', { exact: true })).toHaveCount(0);
+    await expect(content).toBeFocused();
+    await content.press('ControlOrMeta+f');
     await f.page.getByLabel('Найти', { exact: true }).fill('a');
     await expect(f.page.getByLabel('Совпадения')).toHaveText('0 / 4');
     await f.page.getByLabel('Учитывать регистр', { exact: true }).check();
     await expect(f.page.getByLabel('Совпадения')).toHaveText('0 / 2');
+    await f.page.getByLabel('Найти', { exact: true }).press('ControlOrMeta+h');
     await f.page.getByLabel('Заменить на', { exact: true }).fill('$1');
     await f.page.getByRole('button', { name: 'Заменить всё', exact: true }).click();
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([

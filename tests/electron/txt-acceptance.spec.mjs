@@ -159,7 +159,7 @@ test('P5.5 TXT-01/02: несколько кодировок → правки/п�
         await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
       }
       await f.append(item.suffix);
-      await expect(f.page.getByRole('tab').nth(index)).toContainText('●');
+      await expect(f.page.getByRole('tab').nth(index)).toContainText('*');
       for (const untouched of cases)
         expect(await readFile(untouched.path)).toEqual(untouched.before);
     }
@@ -259,7 +259,7 @@ test('P5.5 TXT-04: одинаковые имена независимы; Save As
     await f.configure({ savePath: paths[1], overwrite: true });
     await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
     await expect(f.page.getByRole('alert').first()).toContainText('Операция требует завершения');
-    await expect(f.page.getByRole('tab').nth(0)).toHaveText('текст.txt ●');
+    await expect(f.page.getByRole('tab').nth(0)).toHaveText('текст.txt *');
     await expect(f.page.getByRole('tab').nth(1)).toHaveText('текст.txt');
     expect(await readFile(paths[0], 'utf8')).toBe('alpha');
     expect(await readFile(paths[1], 'utf8')).toBe('beta');

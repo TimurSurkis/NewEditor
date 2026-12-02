@@ -1,4 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
+import { clickCommand, openDocument } from './commands.mjs';
 import { mkdtemp, readFile, writeFile, rm, rename } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { tmpdir } from 'node:os';
@@ -19,7 +20,7 @@ async function fixture() {
       env,
     }),
     page = await app.firstWindow();
-  await expect(page.getByRole('status')).toContainText('SQLite готова');
+  await expect(page.getByRole('navigation', { name: 'Меню приложения' })).toBeVisible();
   const path = join(folder, 'document.txt');
   await writeFile(path, 'old');
   const choose = async (savePath = null, decision = 2) =>
@@ -35,7 +36,7 @@ async function fixture() {
       { path, savePath, decision },
     );
   await choose();
-  await page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+  await openDocument(page);
   await expect(page.locator('.workspace-source-editor .cm-line')).toHaveText(['old']);
   const append = async (text) => {
     const content = page.locator('.workspace-source-editor .cm-content');
@@ -43,8 +44,7 @@ async function fixture() {
     await content.press('ControlOrMeta+End');
     await page.keyboard.insertText(text);
   };
-  const check = () =>
-    page.getByRole('button', { name: 'Проверить изменения', exact: true }).click();
+  const check = () => clickCommand(page, 'Файл', 'Проверить изменения на диске');
   const cleanup = async () => {
     await app
       .evaluate(({ BrowserWindow }) => {
@@ -67,7 +67,7 @@ test('P5.4: атомарная внешняя замена чистого фай
     await expect(f.page.getByLabel('Кодировка', { exact: true })).toHaveValue('windows-1251');
     await expect(f.page.getByRole('tab', { name: 'document.txt', exact: true })).toBeVisible();
     await f.append('!');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     await f.check();
     await expect(f.page.getByRole('region', { name: 'Внешние изменения' })).toHaveCount(0);
@@ -115,7 +115,9 @@ test('P5.4: загрузка внешнего снимка требует явн
       .click();
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['theirs']);
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
-    await expect(f.page.getByRole('button', { name: 'Отменить', exact: true })).toBeDisabled();
+    await expect(
+      f.page.getByRole('button', { name: 'Отменить', exact: true, includeHidden: true }),
+    ).toBeDisabled();
   } finally {
     await f.cleanup();
   }

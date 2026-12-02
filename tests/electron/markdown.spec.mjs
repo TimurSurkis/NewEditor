@@ -6,12 +6,15 @@ import { join, resolve } from 'node:path';
 const fixtures = JSON.parse(
   await readFile('docs/specifications/fixtures/spec-markdown-cases.json', 'utf8'),
 ).cases;
+test.skip(Boolean(process.env.NEWEDITOR_EXECUTABLE), 'Стенд запускается из проекта');
+
 async function start() {
   const profile = await mkdtemp(join(tmpdir(), 'neweditor-markdown-'));
   const executablePath = process.env['NEWEDITOR_EXECUTABLE'];
   const env = {
     ...process.env,
     NEWEDITOR_USER_DATA: profile,
+    NEWEDITOR_MARKDOWN_PROTOTYPE: '1',
     ELECTRON_RENDERER_URL:
       process.env['NEWEDITOR_TEST_DEV'] === '1' ? 'http://127.0.0.1:5173/' : '',
   };
@@ -22,7 +25,6 @@ async function start() {
     env,
   });
   const page = await app.firstWindow();
-  await page.getByRole('button', { name: 'Прототип Markdown', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Прототип Markdown' })).toBeVisible();
   return {
     page,

@@ -62,35 +62,11 @@ export function SourcePanel({
       }}
     >
       {state.markdown && <MarkdownToolbar id={id} editor={editor} state={state} />}
-      <div
-        className="source-toolbar"
-        onMouseDown={(event) => {
-          if ((event.target as HTMLElement).closest('button')) event.preventDefault();
-        }}
-      >
-        <button
-          disabled={!state.canUndo || state.busy || !state.editable}
-          onClick={() => void editor.history(id)}
-        >
-          Отменить
-        </button>
-        <button
-          disabled={!state.canRedo || state.busy || !state.editable}
-          onClick={() => void editor.history(id, true)}
-        >
-          Повторить
-        </button>
-        <button disabled={state.busy || !state.editable} onClick={() => void editor.selectAll(id)}>
-          Выделить всё
-        </button>
-        <button
-          onClick={() => editor.setSearch(id, { searchOpen: !state.searchOpen, replaceOpen: true })}
-        >
-          Поиск и замена
-        </button>
-        {state.composing && <span role="status">Композиция: завершите ввод для перехода</span>}
-      </div>
-      <p className="source-warning">Исходный файл меняется только по команде «Сохранить».</p>
+      {state.composing && (
+        <p className="workspace-notice" role="status">
+          Завершите ввод для перехода
+        </p>
+      )}
       {state.searchOpen && (
         <section className="source-search" aria-label="Поиск и замена">
           {state.markdown && (
@@ -130,6 +106,16 @@ export function SourcePanel({
             onClick={() => void editor.find(id)}
           >
             Следующее
+          </button>
+          <button
+            aria-label="Закрыть поиск"
+            title="Закрыть поиск (Esc)"
+            onClick={() => {
+              editor.setSearch(id, { searchOpen: false });
+              editor.focusDocument(id);
+            }}
+          >
+            ×
           </button>
           {state.replaceOpen && (
             <div className="source-replacement">

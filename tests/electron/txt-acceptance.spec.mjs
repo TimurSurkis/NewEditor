@@ -1,4 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
+import { clickCommand, openDocument } from './commands.mjs';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ async function fixture() {
       env,
     });
     const page = await app.firstWindow();
-    await expect(page.getByRole('status')).toContainText('SQLite готова');
+    await expect(page.getByRole('navigation', { name: 'Меню приложения' })).toBeVisible();
     return { app, page };
   };
   let session = await launch();
@@ -53,7 +54,7 @@ async function fixture() {
     },
     async open(paths) {
       await configure({ paths });
-      await session.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await openDocument(session.page);
       await expect(session.page.getByRole('tab')).toHaveCount(paths.length);
     },
     configure,
@@ -64,7 +65,7 @@ async function fixture() {
       await session.page.keyboard.insertText(text);
     },
     async save() {
-      await session.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await clickCommand(session.page, 'Файл', 'Сохранить');
       await expect(session.page.getByTestId('save-state')).toHaveText('Сохранено');
     },
     async closeTabs() {
@@ -141,22 +142,22 @@ test('P5.5 TXT-01/02: несколько кодировок → правки/п�
       await expect(f.page.getByLabel('Кодировка', { exact: true })).toHaveValue(item.encoding);
       expect(await f.page.getByLabel('UTF-8 BOM', { exact: true }).isChecked()).toBe(item.bom);
       if (index === 0) {
-        await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+        await clickCommand(f.page, 'Правка', 'Заменить…');
         await f.page.getByRole('textbox', { name: 'Найти', exact: true }).fill('one');
         await f.page.getByRole('textbox', { name: 'Заменить на', exact: true }).fill('ONE');
         await f.page.getByRole('button', { name: 'Заменить всё', exact: true }).click();
         await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
           lines(item.text.replace('one', 'ONE')),
         );
-        await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+        await clickCommand(f.page, 'Правка', 'Отменить');
         await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
           lines(item.text),
         );
-        await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+        await clickCommand(f.page, 'Правка', 'Повторить');
         await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
           lines(item.text.replace('one', 'ONE')),
         );
-        await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+        await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
       }
       await f.append(item.suffix);
       await expect(f.page.getByRole('tab').nth(index)).toContainText('*');
@@ -189,7 +190,9 @@ test('P5.5 TXT-01/02: несколько кодировок → правки/п�
       );
       await expect(f.page.getByLabel('Кодировка', { exact: true })).toHaveValue(item.encoding);
       expect(await f.page.getByLabel('UTF-8 BOM', { exact: true }).isChecked()).toBe(item.bom);
-      await expect(f.page.getByRole('button', { name: 'Отменить', exact: true })).toBeDisabled();
+      await expect(
+        f.page.getByRole('button', { name: 'Отменить', exact: true, includeHidden: true }),
+      ).toBeDisabled();
       expect(await readFile(item.path)).toEqual(after[index]);
     }
     await f.closeTabs();
@@ -257,7 +260,7 @@ test('P5.5 TXT-04: одинаковые имена независимы; Save As
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['beta']);
     await f.page.getByRole('tab').nth(0).click();
     await f.configure({ savePath: paths[1], overwrite: true });
-    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить как…');
     await expect(f.page.getByRole('alert').first()).toContainText('Операция требует завершения');
     await expect(f.page.getByRole('tab').nth(0)).toHaveText('текст.txt *');
     await expect(f.page.getByRole('tab').nth(1)).toHaveText('текст.txt');
@@ -265,7 +268,7 @@ test('P5.5 TXT-04: одинаковые имена независимы; Save As
     expect(await readFile(paths[1], 'utf8')).toBe('beta');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['alpha!']);
     await f.configure({ savePath: copy });
-    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить как…');
     await expect(f.page.getByRole('tab').nth(0)).toHaveText('копия.txt');
     await f.closeTabs();
     await f.open([...paths, copy]);

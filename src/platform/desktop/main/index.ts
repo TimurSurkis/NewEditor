@@ -1,7 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { MAX_ASSET_BYTES } from '../../../ports';
 import type { PortError } from '../../../ports';
 import { channels, closeRequested, resourceNotification } from '../shared/contracts';
 import type { DesktopIpcMap } from '../shared/contracts';
@@ -51,11 +52,17 @@ function activateWindow(): void {
 
 async function createWindow(): Promise<void> {
   if (quitting) return;
-  const url = rendererUrl(
-    process.env['ELECTRON_RENDERER_URL'],
-    app.isPackaged,
-    fileURLToPath(new URL('../renderer/index.html', import.meta.url)),
+  const page = new URL(
+    rendererUrl(
+      process.env['ELECTRON_RENDERER_URL'],
+      app.isPackaged,
+      fileURLToPath(new URL('../renderer/index.html', import.meta.url)),
+    ),
   );
+  if (!app.isPackaged && process.env['NEWEDITOR_MARKDOWN_PROTOTYPE'] === '1')
+    page.searchParams.set('prototype', 'markdown');
+  else page.searchParams.delete('prototype');
+  const url = page.href;
   const next = new BrowserWindow({
     width: 1100,
     height: 760,
@@ -289,6 +296,65 @@ async function createWindow(): Promise<void> {
             return {
               ok: false,
               error: { code: 'io-error', message: 'Ошибка проверки SQLite', retryable: true },
+            };
+          }
+        }
+        if (channel === channels.readClipboard) {
+          if (typeof input !== 'boolean')
+            return fileIpcFailure(
+              channel,
+              {
+                code: 'invalid-input',
+                message: 'Некорректный запрос к буферу обмена',
+                retryable: false,
+              },
+              input,
+            );
+          if (!next.isFocused() || !rendererReady)
+            return fileIpcFailure(
+              channel,
+              { code: 'permission-denied', message: 'Окно редактора неактивно', retryable: true },
+              input,
+            );
+          try {
+            if (input) {
+              const items = await clipboard.read();
+              const image = items.find((item) => item.types.includes('image/png'));
+              if (image) {
+                const png = await image.getType('image/png');
+                if (png.size === 0)
+                  return {
+                    ok: false,
+                    error: {
+                      code: 'invalid-input',
+                      message: 'Не удалось прочитать изображение из буфера обмена',
+                      retryable: false,
+                    },
+                  };
+                if (png.size > MAX_ASSET_BYTES)
+                  return {
+                    ok: false,
+                    error: {
+                      code: 'invalid-input',
+                      message: 'Изображение слишком большое (максимум 20 МиБ)',
+                      retryable: false,
+                    },
+                  };
+                return {
+                  ok: true,
+                  value: { kind: 'png', bytes: new Uint8Array(await png.arrayBuffer()) },
+                };
+              }
+            }
+            return { ok: true, value: { kind: 'text', text: await clipboard.readText() } };
+          } catch {
+            return {
+              ok: false,
+              error: {
+                code: 'io-error',
+                message: 'Не удалось прочитать буфер обмена',
+                retryable: true,
+              },
             };
           }
         }

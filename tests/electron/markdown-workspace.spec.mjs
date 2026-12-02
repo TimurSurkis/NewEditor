@@ -1,4 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
+import { clickCommand, createDocument, openCommandMenu, openDocument } from './commands.mjs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
@@ -27,7 +28,7 @@ async function fixture(source, bom = false) {
       env,
     }),
     page = await app.firstWindow();
-  await expect(page.getByRole('status')).toContainText('SQLite готова');
+  await expect(page.getByRole('navigation', { name: 'Меню приложения' })).toBeVisible();
   const choose = async (openPath = path, savePath = null, close = 2) =>
     app.evaluate(
       ({ dialog }, input) => {
@@ -45,7 +46,7 @@ async function fixture(source, bom = false) {
       { openPath, savePath, close },
     );
   await choose();
-  await page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+  await openDocument(page);
   await expect(page.getByRole('tab')).toHaveCount(1);
   const mode = async (visual) => {
     await page
@@ -59,15 +60,21 @@ async function fixture(source, bom = false) {
   };
   const search = async (query, replacement) => {
     if (!(await page.getByRole('textbox', { name: 'Найти', exact: true }).count()))
-      await page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+      await clickCommand(page, 'Правка', 'Заменить…');
     await page.getByRole('textbox', { name: 'Найти', exact: true }).fill(query);
     if (replacement !== undefined)
       await page.getByRole('textbox', { name: 'Заменить на', exact: true }).fill(replacement);
   };
   const appendVisual = async (text) => {
     const paragraph = page.locator('.workspace-visual-editor .ProseMirror p').last();
-    await paragraph.click();
-    await paragraph.press('End');
+    await paragraph.evaluate((element) => {
+      element.closest('[contenteditable="true"]').focus();
+      const end = document.createRange();
+      end.selectNodeContents(element);
+      end.collapse(false);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(end);
+    });
     await page.keyboard.insertText(text);
   };
   const cleanup = async () => {
@@ -88,24 +95,27 @@ test('P7.1: visual восстанавливает Markdown и BOM с общей 
   try {
     await f.mode(true);
     await f.appendVisual('!');
+    await f.page.getByLabel('Настроить кодировку').click();
     await f.page.getByLabel('UTF-8 BOM').uncheck();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const saved = await readFile(f.path);
     expect(saved.subarray(0, 3).equals(Buffer.from([239, 187, 191]))).toBe(false);
-    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'История версий…');
     const versions = f.page.getByRole('list', { name: 'Сохранённые версии' }).getByRole('button');
     await expect(versions).toHaveCount(2);
     await versions.nth(1).click();
     await expect(f.page.getByLabel('Сохранённая версия', { exact: true })).toHaveText(source);
     await f.page.getByRole('button', { name: 'Восстановить версию', exact: true }).click();
+    await expect(f.page.getByLabel('Текущий документ', { exact: true })).toHaveText(source);
+    await f.page.getByRole('button', { name: 'Закрыть историю' }).click();
     await expect(f.page.getByLabel('UTF-8 BOM')).toBeChecked();
     expect(await readFile(f.path)).toEqual(saved);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.getByLabel('UTF-8 BOM')).not.toBeChecked();
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(f.page.getByLabel('UTF-8 BOM')).toBeChecked();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path)).toEqual(f.original);
   } finally {
@@ -142,28 +152,28 @@ test('P6.2 increment: mode/format/undo/save/reopen используют файл
     expect(await readFile(f.path)).toEqual(f.original);
     await f.search('word');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
     await f.page.getByRole('button', { name: 'Жирный', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor strong')).toHaveText('word');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const expected = source.replace('word', '**word**');
     expect(await readFile(f.path)).toEqual(
       Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(expected)]),
     );
     await f.mode(false);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
     await f.mode(true);
     await expect(f.page.locator('.workspace-visual-editor strong')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(f.page.locator('.workspace-visual-editor strong')).toHaveText('word');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await versions()).toBe(initialVersions + 1);
     expect(await f.page.getByRole('tab').getAttribute('id')).toBe(tabId);
     await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
       expected.split('\r\n'),
     );
@@ -180,22 +190,22 @@ test('P6.2 increment: режимы/история двух MD изолирова
     const second = join(f.folder, 'Second.md');
     await writeFile(second, '# Second\n\nB\n');
     await f.choose(second);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.locator('.workspace-source-editor .cm-content')).toBeVisible();
     await f.mode(true);
     await f.appendVisual('!');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     await f.page.getByRole('tab', { name: 'Заметки.md', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor h1')).toHaveText('First');
     await f.appendVisual('?');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('A');
     await f.page.getByRole('tab', { name: 'Second.md', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('B!');
     expect(await readFile(f.path, 'utf8')).toBe('# First\n\nA\n');
     expect(await readFile(second, 'utf8')).toBe('# Second\n\nB\\!\n');
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
     await expect(f.page.getByRole('button', { name: 'Визуальный режим', exact: true })).toHaveCount(
       0,
     );
@@ -220,7 +230,7 @@ test('P6.5: прокрутка visual сохраняется по вкладка
     const other = join(f.folder, 'Second.md');
     await writeFile(other, source);
     await f.choose(other);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await f.mode(true);
     await visual.evaluate((element) => (element.scrollTop = 1600));
     const second = await visual.evaluate((element) => element.scrollTop);
@@ -242,36 +252,30 @@ test('P6.5: исходная прокрутка независима по вкл
   const source = Array.from({ length: 240 }, (_, i) => `Абзац ${i} marker${i}`).join('\n\n');
   const f = await fixture(source);
   try {
-    await f.page.evaluate(() => window.scrollTo(0, 1000));
+    const scroller = f.page.locator('.workspace-source-editor .cm-scroller');
+    const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+    await scroller.evaluate((element) => element.scrollTo(0, 1000));
     await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-    const first = await f.page.evaluate(() => window.scrollY);
+    const first = await scrollTop();
     expect(first).toBeGreaterThan(900);
     await f.page
       .getByRole('button', { name: 'Визуальный режим', exact: true })
       .evaluate((el) => el.click());
     await expect(f.page.locator('.workspace-visual-editor .ProseMirror')).toBeVisible();
     await f.mode(false);
-    await expect
-      .poll(async () => Math.abs((await f.page.evaluate(() => window.scrollY)) - first))
-      .toBeLessThan(50);
+    await expect.poll(async () => Math.abs((await scrollTop()) - first)).toBeLessThan(50);
     const other = join(f.folder, 'Second.md');
     await writeFile(other, source);
     await f.choose(other);
-    await f.page
-      .getByRole('button', { name: 'Открыть…', exact: true })
-      .evaluate((el) => el.click());
+    await openDocument(f.page);
     await expect(f.page.getByRole('tab', { name: 'Second.md', exact: true })).toBeVisible();
-    await f.page.evaluate(() => window.scrollTo(0, 1600));
+    await scroller.evaluate((element) => element.scrollTo(0, 1600));
     await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-    const second = await f.page.evaluate(() => window.scrollY);
+    const second = await scrollTop();
     await f.page.getByRole('tab', { name: 'Заметки.md', exact: true }).evaluate((el) => el.click());
-    await expect
-      .poll(async () => Math.abs((await f.page.evaluate(() => window.scrollY)) - first))
-      .toBeLessThan(50);
+    await expect.poll(async () => Math.abs((await scrollTop()) - first)).toBeLessThan(50);
     await f.page.getByRole('tab', { name: 'Second.md', exact: true }).evaluate((el) => el.click());
-    await expect
-      .poll(async () => Math.abs((await f.page.evaluate(() => window.scrollY)) - second))
-      .toBeLessThan(50);
+    await expect.poll(async () => Math.abs((await scrollTop()) - second)).toBeLessThan(50);
     await f.search('marker220');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
     await expect(f.page.locator('.cm-line', { hasText: 'marker220' })).toBeInViewport();
@@ -290,17 +294,17 @@ test('P6.5 MG-02: Markdown Windows-1251 сохраняет CRLF и нетрон�
     await f.mode(true);
     await f.search('важно');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
     await f.page.getByRole('button', { name: 'Жирный', exact: true }).click();
     await f.mode(false);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await clickCommand(f.page, 'Правка', 'Повторить');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const expected = source.replace('*важно*', '***важно***');
     expect(await readFile(f.path)).toEqual(iconv.encode(expected, 'windows-1251'));
     await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByLabel('Кодировка', { exact: true })).toHaveValue('windows-1251');
     await f.mode(true);
     await expect(f.page.locator('.workspace-visual-editor strong')).toHaveText('важно');
@@ -319,11 +323,11 @@ test('P6.5 MG-04: многострочная замена различает NFD
     await f.page.getByRole('button', { name: 'Заменить всё', exact: true }).click();
     await expect(f.page.locator('.workspace-source-editor .cm-content')).toContainText('замена');
     const expected = source.replaceAll('e\u0301\nnext', 'замена');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(expected);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(source);
   } finally {
@@ -357,10 +361,11 @@ test('P6.5 MG-03: visual history-pending и reconcile сохраняют нов�
         }
       }, create);
     await trigger(true);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toContainText('история ожидает');
     expect(await readFile(f.path, 'utf8')).toBe('# Документ\n\nТекст до\n');
     await f.appendVisual(' после');
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('Текст до после');
     await writeFile(f.path, 'Внешний текст\n');
     await trigger(false);
     await f.page.getByRole('button', { name: 'Проверить сохранение', exact: true }).click();
@@ -392,7 +397,7 @@ test('P6.2 increment: видимый find остаётся visual, URL/replace-a
       'Visible $1 [label](https://example.test/path).',
       '',
     ]);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
       source.split('\n'),
     );
@@ -493,11 +498,9 @@ test('P6.2 increment: source→visual и save/close ждут настоящий 
     await content.click();
     await content.press('ControlOrMeta+End');
     await cdp.send('Input.imeSetComposition', { text: '日本', selectionStart: 2, selectionEnd: 2 });
-    await f.page.evaluate(() =>
-      [...document.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Визуальный режим')
-        .click(),
-    );
+    await f.page
+      .getByRole('button', { name: 'Визуальный режим', exact: true })
+      .evaluate((button) => button.click());
     await expect(f.page.locator('.workspace-source-editor .cm-content')).toBeVisible();
     await cdp.send('Input.insertText', { text: '日本' });
     await expect(f.page.locator('.workspace-visual-editor .ProseMirror')).toBeVisible();
@@ -505,9 +508,7 @@ test('P6.2 increment: source→visual и save/close ждут настоящий 
     await paragraph.click();
     await f.page.locator('.workspace-visual-editor .ProseMirror').press('ControlOrMeta+End');
     await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
-    await expect(
-      f.page.getByText('Композиция: завершите ввод для перехода', { exact: true }),
-    ).toBeVisible();
+    await expect(f.page.getByText('Завершите ввод для перехода', { exact: true })).toBeVisible();
     await f.page.evaluate(() =>
       [...document.querySelectorAll('button')]
         .find((button) => button.textContent === 'Сохранить')
@@ -532,9 +533,7 @@ test('P6.2 increment: source→visual и save/close ждут настоящий 
       )
       .toBe(true);
     await cdp.send('Input.imeSetComposition', { text: '文', selectionStart: 1, selectionEnd: 1 });
-    await expect(
-      f.page.getByText('Композиция: завершите ввод для перехода', { exact: true }),
-    ).toBeVisible();
+    await expect(f.page.getByText('Завершите ввод для перехода', { exact: true })).toBeVisible();
     await f.page.evaluate(() =>
       document.querySelector('button[aria-label="Закрыть Заметки.md"]').click(),
     );
@@ -588,17 +587,17 @@ test('P6.2 increment: IME внутри inert-ссылки сохраняет mar
     await expect(f.page.locator('.workspace-visual-editor [href]')).toHaveCount(0);
     await f.search('ов');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
     await f.page.locator('.workspace-visual-editor .ProseMirror').focus();
     const cdp = await f.app.context().newCDPSession(f.page);
     await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
     await cdp.send('Input.insertText', { text: '中' });
     await expect(link).toHaveText('сл中о');
     await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(source.replace('слово', 'сл中о'));
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(link).toHaveText('слово');
   } finally {
     await f.cleanup();
@@ -608,7 +607,7 @@ test('P6.2 increment: IME внутри inert-ссылки сохраняет mar
 async function visualSelection(f, needle, edge) {
   await f.search(needle);
   await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-  await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+  await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
   const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
   await editor.focus();
   if (edge) await editor.press(edge === 'start' ? 'ArrowLeft' : 'ArrowRight');
@@ -638,10 +637,9 @@ for (const id of ['MV-03', 'MV-04']) {
     try {
       await f.mode(true);
       await visualSelection(f, c.selection.select);
-      if (id === 'MV-03')
-        await f.page.getByRole('button', { name: 'Снять ссылку', exact: true }).click();
+      if (id === 'MV-03') await clickCommand(f.page, 'Вставка', 'Снять ссылку');
       else {
-        await f.page.getByRole('button', { name: 'Ссылка…', exact: true }).click();
+        await clickCommand(f.page, 'Вставка', 'Ссылка…');
         await f.page.getByLabel('Адрес', { exact: true }).fill(c.action.url);
         await f.page.getByLabel('Заголовок ссылки', { exact: true }).fill(c.action.title);
         await f.page
@@ -650,11 +648,11 @@ for (const id of ['MV-03', 'MV-04']) {
         await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
         await expect(f.page.getByRole('dialog')).toHaveCount(0);
       }
-      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await clickCommand(f.page, 'Файл', 'Сохранить');
       await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
       expect(await readFile(f.path, 'utf8')).toBe(c.expected);
-      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await clickCommand(f.page, 'Правка', 'Отменить');
+      await clickCommand(f.page, 'Файл', 'Сохранить');
       await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
       expect(await readFile(f.path, 'utf8')).toBe(c.source);
     } finally {
@@ -683,13 +681,13 @@ test('P6.2 completion: Ctrl+K, unsafe/alt-only, явное подтвержде�
         globalThis.linkOpened.push(url);
       };
     });
-    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Открыть ссылку');
     await expect
       .poll(() => f.app.evaluate(() => globalThis.linkOpened))
       .toEqual(['https://example.test/']);
     expect(await f.app.evaluate(() => globalThis.linkConfirm)).toEqual(['https://example.test/']);
     await f.page.locator('.workspace-visual-editor [data-image-alt]').click();
-    await f.page.getByRole('button', { name: 'Изображение…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Изображение…');
     await f.page.getByLabel('Alt', { exact: true }).fill('new alt');
     await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor [data-image-alt]')).toHaveAttribute(
@@ -697,8 +695,8 @@ test('P6.2 completion: Ctrl+K, unsafe/alt-only, явное подтвержде�
       'new alt',
     );
     await visualSelection(f, 'jump');
-    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Открыть ссылку');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(
       '# Target\n\n[old](https://example.test/) and [jump](#target).\n\n![new alt](javascript:bad)\n',
@@ -729,7 +727,7 @@ test('P6.5 MG-06: опасные inline/reference адреса не доходя
     await f.mode(true);
     for (const label of ['unsafe', 'reference', 'network', 'credentials']) {
       await visualSelection(f, label);
-      await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+      await clickCommand(f.page, 'Вставка', 'Открыть ссылку');
       await expect(
         f.page.getByText('Адрес доступен для копирования, но его открытие запрещено'),
       ).toBeVisible();
@@ -739,13 +737,13 @@ test('P6.5 MG-06: опасные inline/reference адреса не доходя
       [],
     ]);
     await visualSelection(f, 'safe');
-    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Открыть ссылку');
     await expect
       .poll(() => f.app.evaluate(() => globalThis.auditConfirm))
       .toEqual(['https://example.test/path']);
     expect(await f.app.evaluate(() => globalThis.auditOpened)).toEqual([]);
     await f.app.evaluate(() => (globalThis.auditApproved = true));
-    await f.page.getByRole('button', { name: 'Открыть ссылку', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Открыть ссылку');
     await expect
       .poll(() => f.app.evaluate(() => globalThis.auditOpened))
       .toEqual(['https://example.test/path']);
@@ -762,12 +760,12 @@ test('P6.5 MG-01: reference-image alt, URL/title и удаление в visual �
     await f.mode(true);
     const image = f.page.locator('.workspace-visual-editor [data-image-alt]');
     await image.click();
-    await f.page.getByRole('button', { name: 'Изображение…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Изображение…');
     await f.page.getByLabel('Alt', { exact: true }).fill('новый');
     await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
     await expect(image).toHaveAttribute('data-image-alt', 'новый');
     await image.click();
-    await f.page.getByRole('button', { name: 'Изображение…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Изображение…');
     await f.page.getByLabel('Адрес', { exact: true }).fill('other.png');
     await f.page.getByLabel('Заголовок ссылки', { exact: true }).fill('новый title');
     await f.page
@@ -775,16 +773,16 @@ test('P6.5 MG-01: reference-image alt, URL/title и удаление в visual �
       .check();
     await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
     await expect(f.page.getByRole('dialog')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const expected =
       '![новый](other.png "новый title") [обычная][ref]\n\n[ref]: image.png "старый title"\n';
     expect(await readFile(f.path, 'utf8')).toBe(expected);
     await image.click();
-    await f.page.getByRole('button', { name: 'Изображение…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Изображение…');
     await f.page.getByRole('button', { name: 'Удалить изображение', exact: true }).click();
     await expect(image).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(image).toHaveAttribute('data-image-alt', 'новый');
     expect(await readFile(f.path, 'utf8')).toBe(expected);
   } finally {
@@ -798,7 +796,7 @@ test('P6.5 MG-03: устаревший диалог ссылки после meta
   try {
     await f.mode(true);
     await visualSelection(f, 'old');
-    await f.page.getByRole('button', { name: 'Ссылка…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Ссылка…');
     const dialog = f.page.getByRole('dialog', { name: 'Ссылка Markdown' });
     await dialog.getByLabel('Адрес', { exact: true }).fill('https://example.test/keep');
     await f.page.getByLabel('Кодировка', { exact: true }).evaluate((element) => {
@@ -856,7 +854,7 @@ test('P6.2 completion: стабильный task-key после локально
     await visualSelection(f, 'old');
     await f.page.keyboard.insertText('longer text');
     await f.page.getByRole('checkbox', { name: 'Задача', exact: true }).nth(1).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe('longer text\n\n- [ ] first\n- [ ] second\n');
   } finally {
@@ -870,7 +868,7 @@ test('P6.2 completion: multi-paragraph replace и Delete через opaque не 
     await selectVisualBlocks(f.page, 'pha', 'be');
     await f.page.keyboard.insertText('X');
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('alXta');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText(['alpha', 'beta']);
     const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
     await editor.focus();
@@ -923,11 +921,11 @@ test('P6.2 completion: физический select-all/cut известных б
     expect(clipboard).toContain('cell');
     expect(clipboard).toContain('code');
     await expect(editor).toHaveText('');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe('');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(source);
   } finally {
@@ -946,7 +944,7 @@ for (const visual of [false, true]) {
       const path = join(f.folder, 'Second.md');
       await writeFile(path, second);
       await f.choose(path);
-      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await openDocument(f.page);
       await expect(f.page.getByRole('tab')).toHaveCount(2);
       if (visual) {
         await f.mode(true);
@@ -1065,7 +1063,7 @@ test('P6.2 MG-10: isolated file source/visual 10K/100K/1M, 30 edits and undo', a
         }
         await f.search('Paragraph');
         await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-        await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
+        await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
         const editor = f.page.locator(
           visual ? '.workspace-visual-editor .ProseMirror' : '.workspace-source-editor .cm-content',
         );
@@ -1151,11 +1149,11 @@ test('P6.2 MG-10: isolated file source/visual 10K/100K/1M, 30 edits and undo', a
           longTasks: tasks,
           warmupLongTasks,
         };
-        await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+        await clickCommand(f.page, 'Файл', 'Сохранить');
         await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
         expect(await readFile(f.path, 'utf8')).toBe(source.replace('Paragraph', 'x'.repeat(33)));
-        await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-        await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+        await clickCommand(f.page, 'Правка', 'Отменить');
+        await clickCommand(f.page, 'Файл', 'Сохранить');
         await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
         expect(await readFile(f.path, 'utf8')).toBe(source);
       }
@@ -1202,9 +1200,9 @@ test('P6.2 code: MV-10, literal Enter/Tab, undo/redo и точный save/reopen
     await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
       '```\nnext\n  *literal*',
     );
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await clickCommand(f.page, 'Правка', 'Повторить');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const expected = source
       .replace('```js', '````js')
@@ -1212,7 +1210,7 @@ test('P6.2 code: MV-10, literal Enter/Tab, undo/redo и точный save/reopen
       .replace('\r\n```\r\n\r\nAfter', '\r\n````\r\n\r\nAfter');
     expect(await readFile(f.path, 'utf8')).toBe(expected);
     await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await f.mode(true);
     await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
       '```\nnext\n  *literal*',
@@ -1227,17 +1225,19 @@ test('P6.2 code: панель создания/языка/снятия и indent
   try {
     await f.mode(true);
     await visualSelection(f, 'old');
+    await openCommandMenu(f.page, 'Ещё');
     await f.page.getByLabel('Язык кода', { exact: true }).fill('js');
-    await f.page.getByRole('button', { name: 'Код', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Код');
     await expect(
       f.page.locator('.workspace-visual-editor pre[data-code-language="js"] code'),
     ).toHaveText('old');
+    await openCommandMenu(f.page, 'Ещё');
     await f.page.getByLabel('Язык кода', { exact: true }).fill('ts');
-    await f.page.getByRole('button', { name: 'Применить язык', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Применить язык');
     await expect(
       f.page.locator('.workspace-visual-editor pre[data-code-language="ts"]'),
     ).toHaveCount(1);
-    await f.page.getByRole('button', { name: 'Снять блок кода', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Снять блок кода');
     await expect(f.page.locator('.workspace-visual-editor p')).toContainText([
       'Before.',
       'old',
@@ -1251,7 +1251,7 @@ test('P6.2 code: панель создания/языка/снятия и indent
     await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
       'changed\n  x\nnext',
     );
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toContain('    changed\n      x\n    next');
     await visualSelection(f, 'next', 'end');
@@ -1260,7 +1260,7 @@ test('P6.2 code: панель создания/языка/снятия и indent
     await expect(f.page.locator('.workspace-visual-editor pre code')).toHaveText(
       'changed\n  x\nnext\nlast',
     );
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toContain('```\nchanged\n  x\nnext\nlast\n```');
   } finally {
@@ -1273,13 +1273,13 @@ test('P6.2 code: разделитель — вставка и явный Delete 
   try {
     await f.mode(true);
     await visualSelection(f, 'Before.');
-    await f.page.getByRole('button', { name: 'Разделитель', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Разделитель');
     await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(1);
     await f.page.locator('.workspace-visual-editor .ProseMirror').press('Delete');
     await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(1);
-    await f.page.getByRole('button', { name: 'Удалить разделитель', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Удалить разделитель');
     await expect(f.page.locator('.workspace-visual-editor hr')).toHaveCount(0);
   } finally {
     await f.cleanup();
@@ -1550,7 +1550,7 @@ test('P6.3 MG-07: поздний preview прежнего owner игнориру
     });
     await f.mode(true);
     await expect.poll(() => f.app.evaluate(() => globalThis.previewOwners.length)).toBe(1);
-    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить как…');
     await expect(f.page.getByRole('tab', { name: 'Другая.md' })).toBeVisible();
     const preview = f.page.locator('.workspace-visual-editor [data-image-alt="Картинка"]');
     await expect(preview).toHaveAttribute('title', 'Нет файла новой вкладки');
@@ -1620,7 +1620,7 @@ test('P6.4 MG-08: Save As переносит изображения точног
         return save(...input);
       });
     });
-    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить как…');
     await expect.poll(() => f.app.evaluate(() => Boolean(globalThis.releaseAssetSave))).toBe(true);
     await imageEvent(f.page, selector);
     await expect(
@@ -1642,11 +1642,11 @@ test('P6.4 MG-08: Save As переносит изображения точног
       expect(await readFile(join(f.folder, path))).toEqual(bytes);
       expect(await readFile(join(targetRoot, path))).toEqual(bytes);
     }
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(content.locator('.cm-line').first()).toHaveText('# Исходник новый');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await f.mode(true);
     const preview = f.page.locator('.workspace-visual-editor');
     await expect(preview.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
@@ -1654,7 +1654,7 @@ test('P6.4 MG-08: Save As переносит изображения точног
     await f.page.getByRole('button', { name: 'Закрыть Копия.md', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(0);
     await f.choose(target);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByRole('tab', { name: 'Копия.md' })).toBeVisible();
     await f.mode(true);
     await expect(preview.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
@@ -1672,7 +1672,7 @@ test('P6.4 MG-08: ошибка копирования сохраняет тек�
     await mkdir(dir);
     await writeFile(target, 'protected');
     await f.choose(f.path, target, 0);
-    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить как…');
     await expect(
       f.page.getByText('Изображение "missing.png": Файл или его каталог не найден', {
         exact: true,
@@ -1691,7 +1691,7 @@ test('P6.3 MG-08: paste нового Markdown, отмена первого save,
   const selector = '.workspace-source-editor .cm-content';
   const target = join(f.folder, 'Новый файл.md');
   try {
-    await f.page.getByRole('button', { name: 'Новый Markdown', exact: true }).click();
+    await createDocument(f.page, 'Markdown');
     await expect(f.page.getByRole('tab')).toHaveCount(2);
     await f.page.locator(selector).press('End');
     await f.page.keyboard.insertText('До ');
@@ -1743,17 +1743,17 @@ test('P6.3 MG-08: paste нового Markdown, отмена первого save,
     expect((await readFile(join(target + '.assets', file))).toString('base64')).toBe(expected);
     await f.mode(true);
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(target, 'utf8')).toBe(
       `До ![Изображение](${encodeURIComponent('Новый файл.md.assets')}/${file})`,
     );
     await f.page.getByRole('button', { name: 'Закрыть Новый файл.md', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await f.mode(true);
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
   } finally {
@@ -1794,7 +1794,7 @@ test('P6.3 MG-08: visual drop использует позицию указате
       await cdp.send('Input.dispatchDragEvent', { type, x, y, data });
     await cdp.detach();
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const [file] = await readdir(f.path + '.assets');
     expect(await readFile(f.path, 'utf8')).toBe(
@@ -1859,22 +1859,22 @@ for (const id of ['MV-06', 'MV-07', 'MV-08', 'MV-09', 'MV-14']) {
         await editor.press('Tab');
       } else {
         await selectVisualBlocks(f.page, 'first', 'second');
-        await f.page.getByRole('button', { name: 'Цитата', exact: true }).click();
+        await clickCommand(f.page, 'Ещё', 'Цитата');
       }
       await f.mode(false);
       await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
         expected.split('\r\n'),
       );
-      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+      await clickCommand(f.page, 'Правка', 'Отменить');
       await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
         source.split('\r\n'),
       );
-      await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
-      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await clickCommand(f.page, 'Правка', 'Повторить');
+      await clickCommand(f.page, 'Файл', 'Сохранить');
       await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
       expect(await readFile(f.path, 'utf8')).toBe(expected);
       await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
-      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await openDocument(f.page);
       await f.mode(true);
       await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     } finally {
@@ -1891,15 +1891,17 @@ test('P6.2 containers: checkbox, IME, split task и join идут через о�
     const check = f.page.getByRole('checkbox', { name: 'Задача' }).first();
     await check.click();
     await expect(check).not.toBeChecked();
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(check).toBeChecked();
     const editor = await visualSelection(f, 'beta', 'start');
     const cdp = await f.app.context().newCDPSession(f.page);
     await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
-    await expect(f.page.getByRole('button', { name: 'Список задач', exact: true })).toBeDisabled();
+    await expect(
+      f.page.getByRole('button', { name: 'Список задач', exact: true, includeHidden: true }),
+    ).toBeDisabled();
     await cdp.send('Input.insertText', { text: '中' });
     await expect(f.page.locator('.workspace-visual-editor li p').first()).toHaveText('alpha中beta');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await visualSelection(f, 'beta', 'start');
     await editor.press('Enter');
     await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
@@ -1941,7 +1943,7 @@ test('P6.2 containers: пустой task, обычные края Enter и вы�
       'second',
       'Tail.',
     ]);
-    await f.page.getByRole('button', { name: 'Цитата', exact: true }).click();
+    await clickCommand(f.page, 'Ещё', 'Цитата');
     await editor.press('End');
     await editor.press('Enter');
     await editor.press('Enter');
@@ -2021,21 +2023,21 @@ test('P6.2 structure: Enter внутри inline-стиля, общая undo/redo
       'Tail.',
     ]);
     await f.mode(false);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
       source.split('\r\n'),
     );
     await f.mode(true);
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(f.page.locator('.workspace-visual-editor p strong')).toHaveText(['alpha', 'beta']);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     const expected = source.replace('**alphabeta**', '**alpha**\r\n\r\n**beta**');
     expect(await readFile(f.path)).toEqual(
       Buffer.concat([Buffer.from([239, 187, 191]), Buffer.from(expected)]),
     );
     await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
       expected.split('\r\n'),
     );
@@ -2076,7 +2078,7 @@ test('P6.2 structure: split/join Backspace/Delete, hard break и безопас�
         .first()
         .locator('br:not(.ProseMirror-trailingBreak)'),
     ).toHaveCount(1);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await visualSelection(f, 'alphabeta');
     await plainPaste(f.page, 'one\n* two\n\n<script>three</script>');
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText([
@@ -2089,12 +2091,12 @@ test('P6.2 structure: split/join Backspace/Delete, hard break и безопас�
         '.workspace-visual-editor script, .workspace-visual-editor ul, .workspace-visual-editor [data-opaque]',
       ),
     ).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(
       'one  \n\\* two\n\n\\<script\\>three\\<\\/script\\>\n\nTail.\n',
     );
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-visual-editor p')).toHaveText(['alphabeta', 'Tail.']);
   } finally {
     await f.cleanup();
@@ -2163,9 +2165,9 @@ for (const id of ['MV-11', 'MV-12', 'MV-13']) {
       await f.mode(true);
       await visualSelection(f, c.selection.select);
       if (id === 'MV-11') await plainPaste(f.page, 'x|y');
-      else if (id === 'MV-12')
-        await f.page.getByRole('button', { name: 'Добавить столбец', exact: true }).click();
+      else if (id === 'MV-12') await clickCommand(f.page, 'Таблица', 'Добавить столбец');
       else {
+        await openCommandMenu(f.page, 'Таблица');
         await f.page.getByLabel('Выравнивание столбца', { exact: true }).selectOption('right');
         await expect(f.page.locator('.workspace-visual-editor td').nth(1)).toHaveCSS(
           'text-align',
@@ -2180,16 +2182,16 @@ for (const id of ['MV-11', 'MV-12', 'MV-13']) {
       await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
         expected.split('\r\n'),
       );
-      await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+      await clickCommand(f.page, 'Правка', 'Отменить');
       await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
         source.split('\r\n'),
       );
-      await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
-      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await clickCommand(f.page, 'Правка', 'Повторить');
+      await clickCommand(f.page, 'Файл', 'Сохранить');
       await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
       expect(await readFile(f.path, 'utf8')).toBe(expected);
       await f.page.getByRole('button', { name: 'Закрыть Заметки.md', exact: true }).click();
-      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await openDocument(f.page);
       await f.mode(true);
       await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(1);
       await expect(f.page.locator('.workspace-visual-editor p')).toHaveText('Tail.');
@@ -2221,24 +2223,24 @@ test('P6.2 tables: навигация Enter/Tab/Shift+Tab и новая стро
     await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(3);
     await f.page.keyboard.insertText('new');
     await expect(f.page.locator('.workspace-visual-editor td').nth(2)).toHaveText('new');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(2);
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(3);
-    await f.page.getByRole('button', { name: 'Удалить строку', exact: true }).click();
+    await clickCommand(f.page, 'Таблица', 'Удалить строку');
     await expect(f.page.locator('.workspace-visual-editor tr')).toHaveCount(2);
     await f.page
-      .getByRole('button', { name: 'Удалить строку', exact: true })
+      .getByRole('button', { name: 'Удалить строку', exact: true, includeHidden: true })
       .isDisabled()
       .then((disabled) => expect(disabled).toBe(true));
     await visualSelection(f, 'two');
-    await f.page.getByRole('button', { name: 'Удалить столбец', exact: true }).click();
+    await clickCommand(f.page, 'Таблица', 'Удалить столбец');
     await expect(f.page.locator('.workspace-visual-editor th')).toHaveCount(1);
     await expect(
-      f.page.getByRole('button', { name: 'Удалить столбец', exact: true }),
+      f.page.getByRole('button', { name: 'Удалить столбец', exact: true, includeHidden: true }),
     ).toBeDisabled();
-    await f.page.getByRole('button', { name: 'Удалить таблицу', exact: true }).click();
+    await clickCommand(f.page, 'Таблица', 'Удалить таблицу');
     await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(0);
     await expect(f.page.locator('.workspace-visual-editor p').last()).toHaveText('Tail.');
   } finally {
@@ -2251,11 +2253,11 @@ test('P6.2 tables: диалог 1×1 и ввод пустых header/data, от�
   try {
     await f.mode(true);
     await visualSelection(f, 'Before.');
-    await f.page.getByRole('button', { name: 'Вставить таблицу…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Вставить таблицу…');
     await expect(f.page.getByRole('dialog', { name: 'Создание таблицы' })).toBeVisible();
     await f.page.getByRole('button', { name: 'Отмена', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(0);
-    await f.page.getByRole('button', { name: 'Вставить таблицу…', exact: true }).click();
+    await clickCommand(f.page, 'Вставка', 'Вставить таблицу…');
     await f.page.getByRole('button', { name: 'Создать таблицу', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor th')).toHaveText('');
     await f.page.keyboard.insertText('Header');
@@ -2263,7 +2265,7 @@ test('P6.2 tables: диалог 1×1 и ввод пустых header/data, от�
     await editor.press('Tab');
     await f.page.keyboard.insertText('data|x');
     await expect(f.page.locator('.workspace-visual-editor td')).toHaveText('data|x');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(
       'Before.\r\n\r\n| Header |\r\n| --- |\r\n| data\\|x |\r\n\r\nTail.\r\n',
@@ -2278,18 +2280,19 @@ test('P6.2 tables: header-only, первая data-строка и IME в яче�
   try {
     await f.mode(true);
     await visualSelection(f, 'H');
+    await openCommandMenu(f.page, 'Таблица');
     await f.page.getByLabel('Выравнивание столбца', { exact: true }).selectOption('right');
     await expect(
-      f.page.getByRole('button', { name: 'Удалить строку', exact: true }),
+      f.page.getByRole('button', { name: 'Удалить строку', exact: true, includeHidden: true }),
     ).toBeDisabled();
-    await f.page.getByRole('button', { name: 'Добавить строку', exact: true }).click();
+    await clickCommand(f.page, 'Таблица', 'Добавить строку');
     await expect(f.page.locator('.workspace-visual-editor td')).toHaveCount(1);
     const cdp = await f.app.context().newCDPSession(f.page);
     await cdp.send('Input.imeSetComposition', { text: '新', selectionStart: 1, selectionEnd: 1 });
     await cdp.send('Input.insertText', { text: '新' });
     await expect(f.page.locator('.workspace-visual-editor td')).toHaveText('新');
     await expect(f.page.locator('.workspace-visual-editor td')).toHaveCSS('text-align', 'right');
-    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await clickCommand(f.page, 'Файл', 'Сохранить');
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe('| H |\r\n| ---: |\r\n| 新 |\r\n\r\nTail.\r\n');
   } finally {
@@ -2302,8 +2305,8 @@ test('P6.2 tables: source-панель выполняет команду без 
   try {
     await f.search('one');
     await f.page.getByRole('button', { name: 'Следующее', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Поиск и замена', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Добавить столбец', exact: true }).click();
+    await f.page.getByRole('button', { name: 'Закрыть поиск', exact: true }).click();
+    await clickCommand(f.page, 'Таблица', 'Добавить столбец');
     await f.mode(true);
     await expect(f.page.locator('.workspace-visual-editor th')).toHaveText(['A', '', 'B']);
     await expect(f.page.locator('.workspace-visual-editor td')).toHaveText(['one', '', 'two']);

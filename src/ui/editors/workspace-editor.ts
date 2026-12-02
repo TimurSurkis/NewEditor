@@ -1,4 +1,5 @@
 import { findTextMatches, MAX_ASSET_BYTES, replacementChanges } from '../../application';
+import type { ReadClipboard } from '../../application';
 import type {
   CommandError,
   DocumentApplication,
@@ -439,6 +440,61 @@ export class WorkspaceEditor {
   focusDocument(id: string): void {
     if (this.active === id) this.entries.get(id)?.instance?.focus();
   }
+  async clipboard(
+    id: string,
+    command: 'copy' | 'cut' | 'paste',
+    read: ReadClipboard,
+  ): Promise<void> {
+    const entry = this.entries.get(id);
+    if (this.active !== id || !entry?.instance) return;
+    const { busy, composing, editable, pending, selection, markdown } = entry.view;
+    if (busy || composing || !editable || pending !== null) return;
+    if (command !== 'paste' && selection.anchor === selection.head) return;
+    entry.instance.focus();
+    const target = document.activeElement;
+    if (!target || !entry.element?.contains(target)) return;
+    if (command !== 'paste') {
+      if (command === 'cut') this.app.breakUndoGroup(id);
+      document.execCommand(command);
+      if (command === 'cut') this.app.breakUndoGroup(id);
+      return;
+    }
+
+    const snapshot = this.app.getSnapshot(id)?.edit;
+    const generation = this.generation;
+    const mode = entry.view.mode;
+    const result = await read(markdown);
+    const current = entry.view;
+    if (
+      this.generation !== generation ||
+      this.app.getSnapshot(id)?.edit.stateRevision !== snapshot?.stateRevision ||
+      current.mode !== mode ||
+      current.selection.anchor !== selection.anchor ||
+      current.selection.head !== selection.head ||
+      current.busy ||
+      current.composing ||
+      !current.editable ||
+      current.pending !== null ||
+      document.activeElement !== target
+    )
+      return;
+    if (!result.ok) {
+      this.report(id, result.error.message);
+      return;
+    }
+    const data = new DataTransfer();
+    if (result.value.kind === 'png') {
+      data.items.add(
+        new File([new Uint8Array(result.value.bytes)], 'clipboard.png', { type: 'image/png' }),
+      );
+    } else if (result.value.text) data.setData('text/plain', result.value.text);
+    else return;
+    this.app.breakUndoGroup(id);
+    target.dispatchEvent(
+      new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+    );
+    this.app.breakUndoGroup(id);
+  }
   subscribe = (id: string, listener: () => void): (() => void) => {
     const entry = this.entry(id);
     entry?.listeners.add(listener);
@@ -447,7 +503,12 @@ export class WorkspaceEditor {
     };
   };
   synchronize(ids: readonly string[], active: string | null, locked: readonly string[] = []): void {
-    if (this.active !== active) this.generation++;
+    if (this.active !== active) {
+      const previous = this.active && this.entries.get(this.active);
+      if (previous && previous.view.mode === 'source')
+        previous.sourceScroll = previous.instance?.getScroll?.() ?? previous.sourceScroll;
+      this.generation++;
+    }
     this.active = active;
     for (const entry of this.entries.values()) if (entry.id !== active) entry.preparation?.cancel();
     const previous = this.locked;

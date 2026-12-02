@@ -1,4 +1,5 @@
 import { test, expect, _electron as electron } from '@playwright/test';
+import { clickCommand, createDocument, openDocument } from './commands.mjs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -20,7 +21,7 @@ async function fixture() {
     env,
   });
   const page = await app.firstWindow();
-  await expect(page.getByRole('status')).toContainText('SQLite готова');
+  await expect(page.getByRole('navigation', { name: 'Меню приложения' })).toBeVisible();
   await app.evaluate(({ dialog }) => {
     dialog.showMessageBox = async () => ({ response: 2, checkboxChecked: false });
   });
@@ -48,7 +49,7 @@ async function fixture() {
 test('Компоновка: статистика и создание вкладки через плюс', async () => {
   const f = await fixture();
   try {
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
     const source = f.page.locator('.workspace-source-editor .cm-content');
     await source.click();
     await f.page.keyboard.insertText('Привет мир');
@@ -57,6 +58,17 @@ test('Компоновка: статистика и создание вклад�
     await expect(statistics).toContainText('10 символов');
     await expect(statistics).toContainText('Строка 1, столбец 11');
     await expect(f.page.getByRole('tab', { selected: true })).toContainText('*');
+    const status = f.page.getByLabel('Состояние документа');
+    await expect(status).toContainText('TXT');
+    await expect(status).toContainText('UTF-8');
+    await expect(status).toContainText('Есть несохранённые изменения');
+    await f.page.getByLabel('Настроить кодировку').click();
+    await expect(f.page.getByLabel('Кодировка', { exact: true })).toBeVisible();
+    await f.page.getByLabel('Кодировка', { exact: true }).selectOption('windows-1251');
+    await expect(status).toContainText('Windows-1251');
+    await expect(f.page.getByLabel('UTF-8 BOM', { exact: true })).toBeDisabled();
+    await f.page.getByLabel('Кодировка', { exact: true }).press('Escape');
+    await expect(f.page.getByLabel('Настроить кодировку')).toBeFocused();
     await f.page.getByLabel('Новый документ', { exact: true }).click();
     await f.page
       .locator('.workspace-add-tab')
@@ -66,17 +78,19 @@ test('Компоновка: статистика и создание вклад�
     await expect(statistics).toContainText('0 символов');
     await f.page.getByRole('tab', { name: /^Без имени 1.txt/ }).click();
     await expect(statistics).toContainText('10 символов');
+    await expect(f.page.locator('.source-panel')).toHaveCount(1);
+    await expect(f.page.locator('.workspace-source-editor .cm-content')).toHaveCount(1);
   } finally {
     await f.forceClose();
   }
 });
 
-test('P5.1: новые TXT/MD, переключение/закрытие вкладок и отдельный прототип', async () => {
+test('P5.1: новые TXT/MD, переключение и закрытие вкладок', async () => {
   const f = await fixture();
   try {
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Новый Markdown', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
+    await createDocument(f.page, 'Markdown');
+    await createDocument(f.page, 'TXT');
     await expect(f.page.getByRole('tab')).toHaveCount(3);
     await f.page.getByRole('tab', { name: 'Без имени 2.md' }).click();
     await expect(f.page.getByRole('tabpanel')).toContainText('Markdown');
@@ -84,13 +98,11 @@ test('P5.1: новые TXT/MD, переключение/закрытие вкл�
     await expect(f.page.getByRole('tab', { selected: true })).toHaveText('Без имени 2.md');
     await f.page.getByRole('button', { name: 'Закрыть Без имени 2.md', exact: true }).click();
     await expect(f.page.getByRole('tab', { selected: true })).toHaveText('Без имени 3.txt');
-    await f.page.getByRole('button', { name: 'Прототип Markdown', exact: true }).click();
-    await expect(f.page.getByRole('heading', { name: 'Прототип Markdown' })).toBeVisible();
-    await f.page.getByRole('button', { name: 'Документы', exact: true }).click();
+    await expect(f.page.getByText('Прототип Markdown', { exact: true })).toHaveCount(0);
     await expect(f.page.getByRole('tab')).toHaveCount(1);
     await f.page.getByRole('button', { name: 'Закрыть Без имени 3.txt', exact: true }).click();
     await expect(f.page.getByRole('heading', { name: 'Нет открытых документов' })).toBeVisible();
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
     await expect(f.page.getByRole('tab', { selected: true })).toHaveText('Без имени 4.txt');
   } finally {
     await f.close();
@@ -117,7 +129,7 @@ test('P5.1: настоящий IPC открывает UTF-8/CP1251/Markdown бе
     ];
     for (let i = 0; i < paths.length; i++) await writeFile(paths[i], bytes[i]);
     await f.choose(paths);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByRole('tab')).toHaveCount(3);
     for (const [i, name] of ['Точный текст.txt', 'Кодировка.txt', 'HTML.md'].entries()) {
       await f.page.getByRole('tab', { name, exact: true }).click();
@@ -128,7 +140,7 @@ test('P5.1: настоящий IPC открывает UTF-8/CP1251/Markdown бе
     }
     expect(await f.page.evaluate(() => window.fileExecuted)).toBeUndefined();
     await f.choose([paths[0]]);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByRole('tab', { selected: true })).toHaveText('Точный текст.txt');
     await expect(f.page.getByRole('tab')).toHaveCount(3);
     await f.page.getByRole('tab', { selected: true }).press('ArrowRight');
@@ -142,8 +154,8 @@ test('P5.1: отмена и частичный отказ не создают п
   const f = await fixture();
   try {
     await f.choose(null);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
-    await expect(f.page.getByRole('button', { name: 'Открыть…', exact: true })).toBeEnabled();
+    await openDocument(f.page);
+    await expect(f.page.getByRole('button', { name: 'Открыть файл…', exact: true })).toBeEnabled();
     await expect(f.page.getByRole('tab')).toHaveCount(0);
     const good = join(f.folder, 'good.txt'),
       bad = join(f.folder, 'bad.exe'),
@@ -152,7 +164,7 @@ test('P5.1: отмена и частичный отказ не создают п
     await writeFile(bad, 'bad');
     await writeFile(broken, Buffer.from([0, 1]));
     await f.choose([bad, good, broken]);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByRole('tab')).toHaveCount(1);
     await expect(f.page.getByRole('alert')).toContainText('bad.exe');
     await expect(f.page.getByRole('alert')).toContainText('broken.txt');
@@ -206,7 +218,7 @@ test('P5.1: runtime IPC отклоняет чужой ref/окно/лишние 
     }, ref);
     expect(rogue).toMatchObject({ ok: false, error: { code: 'permission-denied' } });
     await f.page.reload();
-    await expect(f.page.getByRole('status')).toContainText('SQLite готова');
+    await expect(f.page.getByRole('navigation', { name: 'Меню приложения' })).toBeVisible();
     expect(await f.page.evaluate((ref) => window.desktop.loadDocument(ref), ref)).toMatchObject({
       ok: false,
       error: { code: 'permission-denied' },
@@ -237,7 +249,7 @@ test('P5.1: штатный выход дожидается незавершён�
       },
       { path, marker },
     );
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     await expect(f.page.getByRole('button', { name: 'Открытие…', exact: true })).toBeDisabled();
     await f.app.close();
     closed = true;
@@ -256,7 +268,7 @@ test('P5.2: ввод, выделение, undo/redo двух вкладок и �
       original = 'A😀\r\nе\u0308\rlast\n';
     await writeFile(path, original);
     await f.choose([path]);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     const content = () => f.page.locator('.workspace-source-editor .cm-content');
     await content().click();
     await content().press('ControlOrMeta+End');
@@ -264,7 +276,7 @@ test('P5.2: ввод, выделение, undo/redo двух вкладок и �
     await expect(f.page.getByRole('tab', { name: /^mixed.txt/ })).toContainText('*');
     await content().press('ControlOrMeta+z');
     await expect(f.page.getByRole('tab', { name: 'mixed.txt', exact: true })).toBeVisible();
-    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Повторить');
     await content().press('ControlOrMeta+Home');
     await content().press('ArrowRight');
     const caret = () =>
@@ -277,7 +289,7 @@ test('P5.2: ввод, выделение, undo/redo двух вкладок и �
         return range.toString().length;
       });
     await expect.poll(caret).toBe(1);
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
     await content().click();
     await f.page.keyboard.insertText('second');
     await f.page.getByRole('tab', { name: /^mixed.txt/ }).click();
@@ -285,11 +297,11 @@ test('P5.2: ввод, выделение, undo/redo двух вкладок и �
     await expect.poll(caret).toBe(1);
     await f.page.keyboard.insertText('!');
     await expect(f.page.locator('.workspace-source-editor .cm-line').first()).toHaveText('A!😀');
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line').first()).toHaveText('A😀');
     await f.page.getByRole('tab', { name: /^Без имени 1.txt/ }).click();
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['second']);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['']);
     expect(await readFile(path, 'utf8')).toBe(original);
   } finally {
@@ -304,7 +316,7 @@ test('P5.2: буквальный поиск, регистр, многостро�
       original = 'A a😀\r\nA a😀\rEND';
     await writeFile(path, original);
     await f.choose([path]);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     const content = f.page.locator('.workspace-source-editor .cm-content');
     await f.page.getByRole('tab', { selected: true }).focus();
     await f.page.getByRole('tab', { selected: true }).press('ControlOrMeta+f');
@@ -325,7 +337,7 @@ test('P5.2: буквальный поиск, регистр, многостро�
       'A $1😀',
       'END',
     ]);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
       'A a😀',
       'A a😀',
@@ -348,11 +360,11 @@ test('P5.2: буквальный поиск, регистр, многостро�
   }
 });
 
-test('P5.2: IME flush перед переключением, созданием вкладки и переходом к прототипу', async () => {
+test('P5.2: IME flush перед переключением и созданием вкладки', async () => {
   const f = await fixture();
   try {
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await createDocument(f.page, 'TXT');
+    await createDocument(f.page, 'TXT');
     await f.page.getByRole('tab', { name: 'Без имени 1.txt', exact: true }).click();
     const cdp = await f.app.context().newCDPSession(f.page),
       content = () => f.page.locator('.workspace-source-editor .cm-content');
@@ -379,23 +391,7 @@ test('P5.2: IME flush перед переключением, созданием 
     await cdp.send('Input.insertText', { text: '中' });
     await expect(f.page.getByRole('tab')).toHaveCount(3);
     await f.page.getByRole('tab', { name: /^Без имени 1.txt/ }).click();
-    await content().focus();
-    await content().press('ControlOrMeta+End');
-    await cdp.send('Input.imeSetComposition', { text: '本', selectionStart: 1, selectionEnd: 1 });
-    await f.page.evaluate(() =>
-      [...document.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Прототип Markdown')
-        .click(),
-    );
-    await expect(
-      f.page.getByRole('heading', { name: 'Прототип Markdown', exact: true }),
-    ).toHaveCount(0);
-    await cdp.send('Input.insertText', { text: '本' });
-    await expect(
-      f.page.getByRole('heading', { name: 'Прототип Markdown', exact: true }),
-    ).toBeVisible();
-    await f.page.getByRole('button', { name: 'Документы', exact: true }).click();
-    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['日本語中本']);
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['日本語中']);
   } finally {
     await f.forceClose();
   }
@@ -409,7 +405,7 @@ test('P5.2: dirty-ввод блокирует close/quit/reload без закр�
     await f.choose([path]);
     const chosen = await f.page.evaluate(() => window.desktop.pickOpen()),
       ref = chosen.value.documents[0].ref;
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await openDocument(f.page);
     const content = f.page.locator('.workspace-source-editor .cm-content');
     await content.click();
     await content.press('ControlOrMeta+End');
@@ -443,8 +439,8 @@ test('P5.2: выделить всё, copy/cut/paste и Enter использую�
     const path = join(f.folder, 'clipboard.txt');
     await writeFile(path, 'A😀\r\nB');
     await f.choose([path]);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
-    await f.page.getByRole('button', { name: 'Выделить всё', exact: true }).click();
+    await openDocument(f.page);
+    await clickCommand(f.page, 'Правка', 'Выделить всё');
     const copied = await f.page.evaluate(() => {
       const data = new window.DataTransfer(),
         content = document.querySelector('.workspace-source-editor .cm-content');
@@ -466,9 +462,9 @@ test('P5.2: выделить всё, copy/cut/paste и Enter использую�
       );
     });
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['']);
-    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(['A😀', 'B']);
-    await f.page.getByRole('button', { name: 'Выделить всё', exact: true }).click();
+    await clickCommand(f.page, 'Правка', 'Выделить всё');
     await f.page.evaluate(() => {
       const data = new window.DataTransfer();
       data.setData('text/plain', 'X\r\nY');

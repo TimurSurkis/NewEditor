@@ -15,3 +15,4 @@ export type {
   CloseDecision,
   WorkspaceDialogs,
 } from './workspace';
+export type { ReadClipboard } from '../ports';

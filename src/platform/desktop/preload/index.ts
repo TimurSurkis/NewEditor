@@ -24,6 +24,7 @@ const desktop: DesktopApi = {
   resolveAsset: (input) => request(channels.resolveAsset, input),
   getAppInfo: () => request(channels.appInfo),
   getStorageHealth: () => request(channels.storageHealth),
+  readClipboard: (imageAllowed) => request(channels.readClipboard, imageAllowed),
   pickOpen: () => request(channels.pickOpen),
   loadDocument: (ref) => request(channels.loadDocument, { ref }),
   listHistory: (ref) => request(channels.listHistory, { ref }),

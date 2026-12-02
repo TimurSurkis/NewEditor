@@ -15,3 +15,4 @@ export interface PortError {
   readonly message: string;
   readonly retryable: boolean;
 }
+export type { ClipboardContent, ReadClipboard } from './clipboard';

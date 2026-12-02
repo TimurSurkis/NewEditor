@@ -1,32 +1,67 @@
-import { useState, useSyncExternalStore } from 'react';
-import type { DraftRecoveryBrowser, HistoryBrowser, WorkspaceApplication } from '../../application';
+import { useRef, useState, useSyncExternalStore } from 'react';
+import type {
+  DraftRecoveryBrowser,
+  HistoryBrowser,
+  ReadClipboard,
+  WorkspaceApplication,
+} from '../../application';
 import './Workspace.css';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { SourcePanel } from './SourcePanel';
 import { VersionHistory } from './VersionHistory';
 import { DraftRecoveryPanel } from './DraftRecoveryPanel';
-import { DocumentStatistics } from './DocumentStatistics';
+import { DocumentStatus } from './DocumentStatus';
+import { CommandMenu } from './CommandMenu';
+import { EditMenu } from './EditMenu';
 
 export function Workspace({
   workspace,
   editor,
   history,
   recovery,
+  readClipboard,
+  storageFailed,
 }: {
   readonly workspace: WorkspaceApplication;
   readonly editor: WorkspaceEditor;
   readonly history: HistoryBrowser;
   readonly recovery: DraftRecoveryBrowser;
+  readonly readClipboard: ReadClipboard;
+  readonly storageFailed: boolean;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const fileMenu = useRef<HTMLElement>(null);
   const state = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = state.tabs.find((tab) => tab.id === state.activeId);
+  const showHistory = () => {
+    if (!active || historyOpen) return;
+    void editor.flush(active.id).then((result) => {
+      const current = workspace.getSnapshot();
+      if (result.ok && current.activeId === active.id && !current.transitioning && !current.ending)
+        setHistoryOpen(true);
+    });
+  };
+  const saveDisabled =
+    !active ||
+    active.saving ||
+    active.closing ||
+    state.ending ||
+    state.transitioning ||
+    ['unknown', 'history-pending'].includes(active.view.save.kind);
   return (
     <main
       className="workspace"
       aria-label="Документы"
       onKeyDown={(event) => {
-        if (event.defaultPrevented || !active || state.ending) return;
+        if (
+          event.defaultPrevented ||
+          !active ||
+          state.ending ||
+          historyOpen ||
+          (event.target instanceof Element && event.target.closest('dialog[open]'))
+        )
+          return;
         if (
           (event.ctrlKey || event.metaKey) &&
           !event.altKey &&
@@ -55,76 +90,97 @@ export function Workspace({
         }
       }}
     >
-      <div className="workspace-toolbar" aria-label="Команды документов">
-        {state.tabs.length > 0 && (
+      <nav className="workspace-menu" aria-label="Меню приложения">
+        <CommandMenu title="Файл" anchorRef={fileMenu}>
           <button
             disabled={state.transitioning || state.ending}
             onClick={() => void workspace.create('txt')}
           >
             Новый TXT
           </button>
-        )}
-        {state.tabs.length > 0 && (
           <button
             disabled={state.transitioning || state.ending}
             onClick={() => void workspace.create('markdown')}
           >
             Новый Markdown
           </button>
-        )}
-        {state.tabs.length > 0 && (
           <button
             disabled={state.opening || state.transitioning || state.ending}
             onClick={() => void workspace.open()}
           >
-            {state.opening ? 'Открытие…' : 'Открыть…'}
+            Открыть…
           </button>
-        )}
-        <button disabled={state.ending} onClick={() => void workspace.refreshExternal()}>
-          Проверить изменения
-        </button>
-        {active && (
-          <>
-            <button onClick={() => setHistoryOpen(!historyOpen)} aria-expanded={historyOpen}>
-              История версий
-            </button>
-            <button
-              disabled={
-                active.saving ||
-                active.closing ||
-                state.ending ||
-                state.transitioning ||
-                ['unknown', 'history-pending'].includes(active.view.save.kind)
-              }
-              onClick={() => void workspace.save(active.id)}
-            >
-              Сохранить
-            </button>
-            <button
-              disabled={
-                active.saving ||
-                active.closing ||
-                state.ending ||
-                state.transitioning ||
-                ['unknown', 'history-pending'].includes(active.view.save.kind)
-              }
-              onClick={() => void workspace.save(active.id, true)}
-            >
-              Сохранить как…
-            </button>
-            {['unknown', 'history-pending'].includes(active.view.save.kind) && (
-              <button onClick={() => void workspace.reconcile(active.id)}>
-                Проверить сохранение
-              </button>
-            )}
-          </>
-        )}
-      </div>
-      {state.transitioning && <p role="status">Ожидание подтверждения ввода…</p>}
+          <button disabled={saveDisabled} onClick={() => active && void workspace.save(active.id)}>
+            Сохранить
+          </button>
+          <button
+            disabled={saveDisabled}
+            onClick={() => active && void workspace.save(active.id, true)}
+          >
+            Сохранить как…
+          </button>
+          <button
+            disabled={
+              !active || active.closing || active.saving || state.transitioning || state.ending
+            }
+            onClick={() => active && void workspace.close(active.id)}
+          >
+            Закрыть вкладку
+          </button>
+          <button disabled={!active || state.transitioning || state.ending} onClick={showHistory}>
+            История версий…
+          </button>
+          <button disabled={state.ending} onClick={() => setRecoveryOpen(true)}>
+            Восстановление черновиков…
+          </button>
+          <button disabled={state.ending} onClick={() => void workspace.refreshExternal()}>
+            Проверить изменения на диске
+          </button>
+        </CommandMenu>
+        <EditMenu
+          id={active?.id ?? null}
+          editor={editor}
+          disabled={state.transitioning || state.ending}
+          readClipboard={readClipboard}
+        />
+        <CommandMenu title="Вид">
+          <button
+            disabled={
+              !active ||
+              active.view.edit.document.format !== 'markdown' ||
+              state.transitioning ||
+              state.ending
+            }
+            onClick={() => active && void editor.switchMode(active.id, 'source')}
+          >
+            Исходник
+          </button>
+          <button
+            disabled={
+              !active ||
+              active.view.edit.document.format !== 'markdown' ||
+              state.transitioning ||
+              state.ending
+            }
+            onClick={() => active && void editor.switchMode(active.id, 'visual')}
+          >
+            Визуальный
+          </button>
+        </CommandMenu>
+      </nav>
+      {state.transitioning && (
+        <p role="status" className="workspace-notice">
+          Ожидание подтверждения ввода…
+        </p>
+      )}
       <DraftRecoveryPanel
         recovery={recovery}
         workspace={workspace}
         disabled={state.opening || state.transitioning || state.ending}
+        open={recoveryOpen}
+        setOpen={setRecoveryOpen}
+        returnFocus={() => fileMenu.current?.focus()}
+        storageFailed={storageFailed}
       />
       {state.errors.length > 0 && (
         <section role="alert" className="workspace-errors">
@@ -182,31 +238,22 @@ export function Workspace({
                 </div>
               ))}
             </div>
-            <details className="workspace-add-tab">
-              <summary aria-label="Новый документ" title="Новый документ">
-                +
-              </summary>
-              <div>
+            <div className="workspace-add-tab">
+              <CommandMenu title="+" label="Новый документ">
                 <button
                   disabled={state.transitioning || state.ending}
-                  onClick={(event) => {
-                    event.currentTarget.closest('details')?.removeAttribute('open');
-                    void workspace.create('txt');
-                  }}
+                  onClick={() => void workspace.create('txt')}
                 >
                   Новый TXT
                 </button>
                 <button
                   disabled={state.transitioning || state.ending}
-                  onClick={(event) => {
-                    event.currentTarget.closest('details')?.removeAttribute('open');
-                    void workspace.create('markdown');
-                  }}
+                  onClick={() => void workspace.create('markdown')}
                 >
                   Новый Markdown
                 </button>
-              </div>
-            </details>
+              </CommandMenu>
+            </div>
           </div>
           {active && (
             <section
@@ -215,69 +262,20 @@ export function Workspace({
               aria-labelledby={`tab-${active.id}`}
               className="workspace-panel"
             >
-              <div className="workspace-metadata">
-                {active.view.edit.document.format === 'txt' ? 'TXT' : 'Markdown'} ·{' '}
-                {active.view.edit.document.fileMetadata.encoding}
-                {active.view.edit.document.fileMetadata.bom ? ' · BOM' : ''}
-                <label>
-                  Кодировка
-                  <select
-                    aria-label="Кодировка"
-                    value={active.view.edit.document.fileMetadata.encoding}
-                    disabled={active.closing || state.ending}
-                    onChange={(event) =>
-                      void editor.changeMetadata(active.id, {
-                        encoding: event.target.value === 'windows-1251' ? 'windows-1251' : 'utf-8',
-                        bom:
-                          event.target.value === 'windows-1251'
-                            ? false
-                            : active.view.edit.document.fileMetadata.bom,
-                      })
-                    }
-                  >
-                    <option value="utf-8">UTF-8</option>
-                    <option value="windows-1251">Windows-1251</option>
-                  </select>
-                </label>
-                <label>
-                  <input
-                    aria-label="UTF-8 BOM"
-                    type="checkbox"
-                    checked={active.view.edit.document.fileMetadata.bom}
-                    disabled={
-                      active.closing ||
-                      state.ending ||
-                      active.view.edit.document.fileMetadata.encoding !== 'utf-8'
-                    }
-                    onChange={(event) =>
-                      void editor.changeMetadata(active.id, {
-                        encoding: 'utf-8',
-                        bom: event.target.checked,
-                      })
-                    }
-                  />
-                  UTF-8 BOM
-                </label>
-              </div>
-              <p data-testid="save-state">
-                {active.saving
-                  ? 'Сохранение…'
-                  : active.view.save.kind === 'unknown'
-                    ? 'Исход записи неизвестен — проверьте сохранение'
-                    : active.view.save.kind === 'history-pending'
-                      ? 'Файл записан; история ожидает завершения'
-                      : active.view.save.kind === 'failed'
-                        ? `Файл не записан: ${active.view.save.error.message}`
-                        : active.view.conflict.kind !== 'none'
-                          ? 'Конфликт: исходный файл изменён или удалён'
-                          : active.view.isDirty
-                            ? 'Есть несохранённые изменения'
-                            : active.view.edit.document.location
-                              ? 'Сохранено'
-                              : 'Новый документ'}
-              </p>
               {active.view.draftError && (
-                <p role="alert">Авточерновик: {active.view.draftError.message}</p>
+                <p className="workspace-notice" role="alert">
+                  Авточерновик: {active.view.draftError.message}
+                </p>
+              )}
+              {['unknown', 'history-pending'].includes(active.view.save.kind) && (
+                <div className="workspace-notice">
+                  <button
+                    disabled={active.saving || state.ending}
+                    onClick={() => void workspace.reconcile(active.id)}
+                  >
+                    Проверить сохранение
+                  </button>
+                </div>
               )}
               <SourcePanel key={active.id} id={active.id} editor={editor} />
               {historyOpen && (
@@ -287,9 +285,17 @@ export function Workspace({
                   workspace={workspace}
                   editor={editor}
                   history={history}
+                  close={() => {
+                    setHistoryOpen(false);
+                    requestAnimationFrame(() => fileMenu.current?.focus());
+                  }}
                 />
               )}
-              {active.externalError && <p role="alert">Проверка файла: {active.externalError}</p>}
+              {active.externalError && (
+                <p className="workspace-notice" role="alert">
+                  Проверка файла: {active.externalError}
+                </p>
+              )}
               {active.view.conflict.kind !== 'none' && (
                 <section aria-label="Внешние изменения" className="workspace-conflict">
                   <h2>
@@ -347,10 +353,11 @@ export function Workspace({
                   </div>
                 </section>
               )}
-              <DocumentStatistics
-                id={active.id}
-                text={active.view.edit.document.text}
+              <DocumentStatus
+                key={`status:${active.id}`}
+                tab={active}
                 editor={editor}
+                disabled={active.closing || state.ending}
               />
             </section>
           )}
@@ -364,7 +371,7 @@ export function Workspace({
               disabled={state.opening || state.transitioning || state.ending}
               onClick={() => void workspace.open()}
             >
-              {state.opening ? 'Открытие…' : 'Открыть…'}
+              {state.opening ? 'Открытие…' : 'Открыть файл…'}
             </button>
             <button
               disabled={state.transitioning || state.ending}

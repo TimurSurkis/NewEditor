@@ -5,17 +5,30 @@ export function DraftRecoveryPanel({
   recovery,
   workspace,
   disabled,
+  open,
+  setOpen,
+  returnFocus,
+  storageFailed,
 }: {
   readonly recovery: DraftRecoveryBrowser;
   readonly workspace: WorkspaceApplication;
   readonly disabled: boolean;
+  readonly open: boolean;
+  readonly setOpen: (open: boolean) => void;
+  readonly returnFocus: () => void;
+  readonly storageFailed: boolean;
 }) {
   const [choices, setChoices] = useState<readonly { id: string; displayName: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [requested, setRequested] = useState<boolean | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const restored = useRef(new Set<string>());
-  const open = requested ?? choices.length > 0;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const noticeButton = useRef<HTMLButtonElement>(null);
+  const fromNotice = useRef(false);
+  useEffect(() => {
+    if (open) dialog.current?.showModal();
+  }, [open]);
   useEffect(() => {
     let active = true;
     void recovery
@@ -33,44 +46,83 @@ export function DraftRecoveryPanel({
     return () => {
       active = false;
     };
-  }, [recovery, refresh]);
+  }, [recovery, refresh, open]);
+
+  const close = () => {
+    if (restoring) return;
+    setOpen(false);
+    requestAnimationFrame(() => {
+      if (fromNotice.current && noticeButton.current) noticeButton.current.focus();
+      else returnFocus();
+      fromNotice.current = false;
+    });
+  };
 
   return (
-    <div className="workspace-recovery">
-      <button
-        aria-expanded={open}
-        onClick={() => {
-          setRequested(!open);
-          if (!open) setRefresh((value) => value + 1);
-        }}
-      >
-        Восстановление черновиков
-      </button>
+    <>
+      {choices.length > 0 && !open && (
+        <p className="workspace-notice" aria-live="polite">
+          Найдены черновики.{' '}
+          <button
+            ref={noticeButton}
+            onClick={() => {
+              fromNotice.current = true;
+              setOpen(true);
+            }}
+          >
+            Посмотреть черновики
+          </button>
+        </p>
+      )}
+      {error && !open && !storageFailed && (
+        <p className="workspace-notice" role="alert">
+          Черновики: {error}
+        </p>
+      )}
       {open && (
-        <section aria-label="Восстановление черновиков">
+        <dialog
+          ref={dialog}
+          aria-label="Восстановление черновиков"
+          className="workspace-recovery-dialog"
+          onCancel={(event) => {
+            event.preventDefault();
+            close();
+          }}
+        >
           <h2>Восстановление черновиков</h2>
-          <button disabled={disabled} onClick={() => setRefresh((value) => value + 1)}>
+          <button disabled={restoring} onClick={close} autoFocus>
+            Закрыть восстановление
+          </button>
+          <button disabled={disabled || restoring} onClick={() => setRefresh((value) => value + 1)}>
             Обновить список
           </button>
-          {error ? (
-            <p role="alert">{error}</p>
-          ) : choices.length === 0 ? (
-            <p>Нет доступных черновиков.</p>
-          ) : (
+          {error && <p role="alert">{error}</p>}
+          {!error && choices.length === 0 && <p>Нет доступных черновиков.</p>}
+          {choices.length > 0 && (
             <ul>
               {choices.map(({ id, displayName }) => (
                 <li key={id}>
                   {displayName}{' '}
                   <button
-                    disabled={disabled}
+                    disabled={disabled || restoring}
                     onClick={() => {
+                      setRestoring(true);
                       void workspace
                         .recoverDraft(() => recovery.read(id))
                         .then((opened) => {
-                          if (!opened) return;
+                          if (!opened) {
+                            setError(
+                              'Не удалось восстановить черновик. Проверьте сообщение об ошибке.',
+                            );
+                            return;
+                          }
                           restored.current.add(id);
                           setChoices((list) => list.filter((choice) => choice.id !== id));
-                        });
+                          fromNotice.current = false;
+                          setOpen(false);
+                        })
+                        .catch(() => setError('Не удалось восстановить черновик'))
+                        .finally(() => setRestoring(false));
                     }}
                   >
                     Восстановить черновик
@@ -79,8 +131,8 @@ export function DraftRecoveryPanel({
               ))}
             </ul>
           )}
-        </section>
+        </dialog>
       )}
-    </div>
+    </>
   );
 }

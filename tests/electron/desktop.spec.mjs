@@ -32,7 +32,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await expect(page.getByRole('heading', { name: 'Нет открытых документов' })).toBeVisible();
-    await expect(page.getByRole('status')).toContainText('SQLite готова · схема 2');
+    await expect(page.getByText('SQLite готова', { exact: false })).toHaveCount(0);
     expect(
       await page.evaluate(async () => ({
         methods: Object.keys(window.desktop).sort(),
@@ -56,6 +56,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
         'pickOpen',
         'pickSave',
         'putDraft',
+        'readClipboard',
         'readDraftRecovery',
         'readHistory',
         'reconcileOperation',

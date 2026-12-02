@@ -154,7 +154,7 @@ class SourceEditor implements EditorInstance {
         }
       },
     });
-    this.view.dom.ownerDocument.defaultView?.addEventListener('scroll', this.onScroll);
+    this.view.scrollDOM.addEventListener('scroll', this.onScroll);
     this.render(initial);
   }
   private makeEdit(
@@ -235,17 +235,20 @@ class SourceEditor implements EditorInstance {
     if (this.view.dom.isConnected) this.host.scrollChanged?.('source', this.getScroll());
   };
   getScroll() {
-    const window = this.view.dom.ownerDocument.defaultView;
-    return { top: window?.scrollY ?? 0, left: window?.scrollX ?? 0 };
+    return { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
   }
   setScroll(position: { readonly top: number; readonly left: number }): void {
-    this.view.dom.ownerDocument.defaultView?.scrollTo(position.left, position.top);
+    this.view.requestMeasure({
+      key: this,
+      read: () => position,
+      write: ({ left, top }) => this.view.scrollDOM.scrollTo(left, top),
+    });
   }
   revealSelection(): void {
     this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main.head) });
   }
   destroy(): void {
-    this.view.dom.ownerDocument.defaultView?.removeEventListener('scroll', this.onScroll);
+    this.view.scrollDOM.removeEventListener('scroll', this.onScroll);
     this.ended = true;
     cancelAnimationFrame(this.animation);
     this.composition.cancel();

@@ -1,6 +1,7 @@
 import type { DocumentSnapshot, Result, StorageRef } from '../../../core';
 import type {
   AssetPayload,
+  ClipboardContent,
   DraftKey,
   DraftRecord,
   LoadedDocument,
@@ -40,6 +41,7 @@ export interface DesktopApi {
   }): Promise<Result<OpenDialogResult | null, PortError>>;
   getAppInfo(): Promise<Result<AppInfo, PortError>>;
   getStorageHealth(): Promise<Result<StorageHealth, PortError>>;
+  readClipboard(imageAllowed: boolean): Promise<Result<ClipboardContent, PortError>>;
   pickOpen(): Promise<Result<OpenDialogResult | null, PortError>>;
   loadDocument(ref: StorageRef): Promise<Result<LoadedDocument, PortError>>;
   listHistory(ref: StorageRef): Promise<Result<readonly VersionSummary[], PortError>>;
@@ -90,6 +92,10 @@ export interface DesktopIpcMap {
   'resource:refresh': { readonly request: null; readonly response: Result<null, PortError> };
   'app:info': { readonly request: null; readonly response: Result<AppInfo, PortError> };
   'storage:health': { readonly request: null; readonly response: Result<StorageHealth, PortError> };
+  'clipboard:read': {
+    readonly request: boolean;
+    readonly response: Result<ClipboardContent, PortError>;
+  };
   'dialog:open': {
     readonly request: null;
     readonly response: Result<OpenDialogResult | null, PortError>;
@@ -155,6 +161,7 @@ export const channels = {
   refreshResources: 'resource:refresh',
   appInfo: 'app:info',
   storageHealth: 'storage:health',
+  readClipboard: 'clipboard:read',
   pickOpen: 'dialog:open',
   loadDocument: 'document:load',
   listHistory: 'history:list',

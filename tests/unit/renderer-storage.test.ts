@@ -7,6 +7,9 @@ it('renderer передаёт операции и историю через фи
   const ref = { storageId: 'local', resourceId: 'resource' },
     key = { documentId: 'document', sessionId: 'session' };
   const api: DesktopApi = {
+    async readClipboard() {
+      return { ok: true, value: { kind: 'text', text: '' } };
+    },
     addAsset: vi.fn(async () => ({ ok: true as const, value: { relativeUrl: 'image.png' } })),
     resolveAsset: vi.fn(async () => ({
       ok: true as const,

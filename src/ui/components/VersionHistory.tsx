@@ -8,11 +8,13 @@ export function VersionHistory({
   workspace,
   editor,
   history,
+  close,
 }: {
   readonly tab: WorkspaceTab;
   readonly workspace: WorkspaceApplication;
   readonly editor: WorkspaceEditor;
   readonly history: HistoryBrowser;
+  readonly close: () => void;
 }) {
   const [versions, setVersions] = useState<
     readonly { readonly id: string; readonly savedAt: number }[]
@@ -24,8 +26,18 @@ export function VersionHistory({
   const [refresh, setRefresh] = useState(0);
   const sequence = useRef(0);
   const choice = useRef<string | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const location = tab.view.edit.document.location;
   const resourceKey = JSON.stringify(location);
+  const closeDialog = () => {
+    sequence.current++;
+    choice.current = null;
+    close();
+  };
+
+  useEffect(() => {
+    dialog.current?.showModal();
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -86,8 +98,19 @@ export function VersionHistory({
   };
 
   return (
-    <section aria-label="История версий" className="workspace-history">
+    <dialog
+      ref={dialog}
+      aria-label="История версий"
+      className="workspace-history"
+      onCancel={(event) => {
+        event.preventDefault();
+        closeDialog();
+      }}
+    >
       <h2>История версий</h2>
+      <button onClick={closeDialog} autoFocus>
+        Закрыть историю
+      </button>
       {!location ? (
         <p>История появится после сохранения документа.</p>
       ) : (
@@ -96,57 +119,59 @@ export function VersionHistory({
           {loading && <p role="status">Загрузка истории…</p>}
           {error && <p role="alert">История: {error}</p>}
           {!loading && !error && versions.length === 0 && <p>Сохранённых версий нет.</p>}
-          <ul aria-label="Сохранённые версии">
-            {versions.map((version) => (
-              <li key={version.id}>
-                <button aria-pressed={selected === version.id} onClick={() => choose(version.id)}>
-                  {new Date(version.savedAt).toLocaleString()} · {version.id}
+          <div className="workspace-history-layout">
+            <ul aria-label="Сохранённые версии">
+              {versions.map((version) => (
+                <li key={version.id}>
+                  <button aria-pressed={selected === version.id} onClick={() => choose(version.id)}>
+                    {new Date(version.savedAt).toLocaleString()} · {version.id}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {snapshot && selected && (
+              <div className="workspace-history-selected">
+                <div className="workspace-comparison">
+                  <div>
+                    <h3>
+                      Рабочий документ · {tab.view.edit.document.fileMetadata.encoding}
+                      {tab.view.edit.document.fileMetadata.bom ? ' · BOM' : ''}
+                    </h3>
+                    <pre aria-label="Текущий документ">{tab.view.edit.document.text}</pre>
+                  </div>
+                  <div>
+                    <h3>
+                      Сохранённая версия · {snapshot.fileMetadata.encoding}
+                      {snapshot.fileMetadata.bom ? ' · BOM' : ''}
+                    </h3>
+                    <pre aria-label="Сохранённая версия">{snapshot.text}</pre>
+                  </div>
+                </div>
+                <button
+                  disabled={tab.closing || tab.savingAs}
+                  onClick={() => {
+                    const request = sequence.current;
+                    const version = selected;
+                    const generation = tab.saveAsGeneration;
+                    void editor.restoreSnapshot(
+                      tab.id,
+                      snapshot,
+                      tab.view.edit.stateRevision,
+                      () =>
+                        stillCurrent(tab.id, version, request) &&
+                        workspace.getSnapshot().tabs.find((item) => item.id === tab.id)
+                          ?.saveAsGeneration === generation,
+                    );
+                  }}
+                >
+                  Восстановить версию
                 </button>
-              </li>
-            ))}
-          </ul>
-          {snapshot && selected && (
-            <>
-              <div className="workspace-comparison">
-                <div>
-                  <h3>
-                    Рабочий документ · {tab.view.edit.document.fileMetadata.encoding}
-                    {tab.view.edit.document.fileMetadata.bom ? ' · BOM' : ''}
-                  </h3>
-                  <pre aria-label="Текущий документ">{tab.view.edit.document.text}</pre>
-                </div>
-                <div>
-                  <h3>
-                    Сохранённая версия · {snapshot.fileMetadata.encoding}
-                    {snapshot.fileMetadata.bom ? ' · BOM' : ''}
-                  </h3>
-                  <pre aria-label="Сохранённая версия">{snapshot.text}</pre>
-                </div>
+                <p>Версия заменит рабочий текст и кодировку; файл не изменится до сохранения.</p>
               </div>
-              <button
-                disabled={tab.closing || tab.savingAs}
-                onClick={() => {
-                  const request = sequence.current;
-                  const version = selected;
-                  const generation = tab.saveAsGeneration;
-                  void editor.restoreSnapshot(
-                    tab.id,
-                    snapshot,
-                    tab.view.edit.stateRevision,
-                    () =>
-                      stillCurrent(tab.id, version, request) &&
-                      workspace.getSnapshot().tabs.find((item) => item.id === tab.id)
-                        ?.saveAsGeneration === generation,
-                  );
-                }}
-              >
-                Восстановить версию
-              </button>
-              <p>Версия заменит рабочий текст и кодировку; файл не изменится до сохранения.</p>
-            </>
-          )}
+            )}
+          </div>
         </>
       )}
-    </section>
+    </dialog>
   );
 }

@@ -71,6 +71,67 @@ async function fixture() {
   return { folder, app, page, configure, content, append, cleanup };
 }
 
+test('P7.1: новый документ и Save As показывают историю текущего ресурса', async () => {
+  const f = await fixture();
+  try {
+    const source = join(f.folder, 'source.txt');
+    const target = join(f.folder, 'copy.txt');
+    await writeFile(source, 'исходный');
+    await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
+    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    await expect(f.page.getByText('История появится после сохранения документа.')).toBeVisible();
+    await f.configure({ openPaths: [source], savePaths: [target] });
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    const versions = f.page.getByRole('list', { name: 'Сохранённые версии' }).getByRole('button');
+    await expect(versions).toHaveCount(1);
+    await f.append(' изменён');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(versions).toHaveCount(2);
+    await f.page.getByRole('button', { name: 'Сохранить как…', exact: true }).click();
+    await expect(f.page.getByRole('tab', { name: 'copy.txt', exact: true })).toBeVisible();
+    await expect(versions).toHaveCount(1);
+    await versions.first().click();
+    await expect(f.page.getByLabel('Сохранённая версия', { exact: true })).toHaveText(
+      'исходный изменён',
+    );
+    expect(await readFile(source, 'utf8')).toBe('исходный изменён');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P7.1: история сравнивает и восстанавливает точный снимок одной undo без записи', async () => {
+  const f = await fixture();
+  try {
+    const path = join(f.folder, 'history.txt');
+    const original = 'Старый\r\nтекст\r';
+    await writeFile(path, original);
+    await f.configure({ openPaths: [path] });
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await f.append('новый');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(path, 'utf8')).toBe(original + 'новый');
+    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    const versions = f.page.getByRole('list', { name: 'Сохранённые версии' }).getByRole('button');
+    await expect(versions).toHaveCount(2);
+    await versions.nth(1).click();
+    await expect(f.page.getByLabel('Сохранённая версия', { exact: true })).toHaveText(original);
+    await f.page.getByRole('button', { name: 'Восстановить версию', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    expect(await readFile(path, 'utf8')).toBe(original + 'новый');
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(path, 'utf8')).toBe(original);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P5.3: пустой новый файл, Ctrl+S, имя и повторное открытие точного снимка', async () => {
   const f = await fixture();
   try {

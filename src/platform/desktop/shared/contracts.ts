@@ -1,4 +1,4 @@
-import type { Result, StorageRef } from '../../../core';
+import type { DocumentSnapshot, Result, StorageRef } from '../../../core';
 import type {
   AssetPayload,
   DraftKey,
@@ -8,6 +8,7 @@ import type {
   SaveRequest,
   SaveResult,
   ResourceEvent,
+  VersionSummary,
 } from '../../../ports';
 import type {
   CloseDecision,
@@ -39,6 +40,8 @@ export interface DesktopApi {
   getStorageHealth(): Promise<Result<StorageHealth, PortError>>;
   pickOpen(): Promise<Result<OpenDialogResult | null, PortError>>;
   loadDocument(ref: StorageRef): Promise<Result<LoadedDocument, PortError>>;
+  listHistory(ref: StorageRef): Promise<Result<readonly VersionSummary[], PortError>>;
+  readHistory(ref: StorageRef, versionId: string): Promise<Result<DocumentSnapshot, PortError>>;
   removeDraft(key: DraftKey, through: number): Promise<Result<null, PortError>>;
   pickSave(input: SaveDialogRequest): Promise<Result<SaveDialogResult | null, PortError>>;
   saveDocument(input: SaveRequest): Promise<SaveResult>;
@@ -90,6 +93,14 @@ export interface DesktopIpcMap {
     readonly request: { readonly ref: StorageRef };
     readonly response: Result<LoadedDocument, PortError>;
   };
+  'history:list': {
+    readonly request: { readonly ref: StorageRef };
+    readonly response: Result<readonly VersionSummary[], PortError>;
+  };
+  'history:read': {
+    readonly request: { readonly ref: StorageRef; readonly versionId: string };
+    readonly response: Result<DocumentSnapshot, PortError>;
+  };
   'draft:remove': {
     readonly request: { readonly key: DraftKey; readonly through: number };
     readonly response: Result<null, PortError>;
@@ -129,6 +140,8 @@ export const channels = {
   storageHealth: 'storage:health',
   pickOpen: 'dialog:open',
   loadDocument: 'document:load',
+  listHistory: 'history:list',
+  readHistory: 'history:read',
   removeDraft: 'draft:remove',
   pickSave: 'dialog:save',
   saveDocument: 'document:save',

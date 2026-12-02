@@ -3,7 +3,7 @@ import type { DesktopApi } from '../../src/platform/desktop/shared/contracts';
 import { createRendererStorage } from '../../src/platform/desktop/renderer/local-storage';
 import type { SaveRequest } from '../../src/ports';
 
-it('renderer передаёт load/save/operation/clear через фиксированный API, история явно unsupported', async () => {
+it('renderer передаёт операции и историю через фиксированный API', async () => {
   const ref = { storageId: 'local', resourceId: 'resource' },
     key = { documentId: 'document', sessionId: 'session' };
   const api: DesktopApi = {
@@ -27,6 +27,11 @@ it('renderer передаёт load/save/operation/clear через фиксир�
     loadDocument: vi.fn(async () => ({
       ok: false as const,
       error: { code: 'not-found' as const, message: 'missing', retryable: false },
+    })),
+    listHistory: vi.fn(async () => ({ ok: true as const, value: [{ id: 'v1', savedAt: 1 }] })),
+    readHistory: vi.fn(async () => ({
+      ok: true as const,
+      value: { text: 'A\r\n', fileMetadata: { encoding: 'utf-8' as const, bom: false } },
     })),
     removeDraft: vi.fn(async () => ({ ok: true as const, value: null })),
     async pickSave() {
@@ -87,7 +92,17 @@ it('renderer передаёт load/save/operation/clear через фиксир�
   };
   expect(await storage.documents.save(request)).toMatchObject({ kind: 'not-written' });
   expect(api.saveDocument).toHaveBeenCalledWith(request);
-  expect(await storage.history.list(ref, null)).toMatchObject({
+  expect(await storage.history.list(ref, null)).toEqual({
+    ok: true,
+    value: [{ id: 'v1', savedAt: 1 }],
+  });
+  expect(api.listHistory).toHaveBeenCalledWith(ref);
+  expect(await storage.history.read(ref, 'v1', null)).toEqual({
+    ok: true,
+    value: { text: 'A\r\n', fileMetadata: { encoding: 'utf-8', bom: false } },
+  });
+  expect(api.readHistory).toHaveBeenCalledWith(ref, 'v1');
+  expect(await storage.history.list(ref, { token: 'x', expiresAt: 1 })).toMatchObject({
     ok: false,
     error: { code: 'unsupported' },
   });

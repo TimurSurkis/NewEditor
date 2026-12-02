@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, resolve, extname } from 'node:path';
 import { classifyMarkdownUrl } from '../../../formats';
-import type { Result, StorageRef } from '../../../core';
+import type { DocumentSnapshot, Result, StorageRef } from '../../../core';
 import type {
   CloseDecision,
   OpenDialogResult,
@@ -14,6 +14,7 @@ import type {
   OperationStatus,
   PortError,
   SaveResult,
+  VersionSummary,
 } from '../../../ports';
 import type { LocalClient } from './persistence/local-services';
 import { fields, nonempty, parseSaveRequest, requestHash } from './persistence/save-data';
@@ -435,6 +436,36 @@ export function createFileIpc(
         return await client.documents.load(ref, null);
       } catch {
         return localFailure('io-error', 'Не удалось загрузить документ');
+      }
+    },
+    async listHistory(input: unknown): Promise<Result<readonly VersionSummary[], PortError>> {
+      if (!active) return denied();
+      let resource: StorageRef;
+      try {
+        resource = ref(fields(input, ['ref'])['ref']);
+      } catch {
+        return localFailure('invalid-input', 'Некорректный запрос истории');
+      }
+      try {
+        return await client.history.list(resource, null);
+      } catch {
+        return localFailure('io-error', 'Не удалось прочитать историю');
+      }
+    },
+    async readHistory(input: unknown): Promise<Result<DocumentSnapshot, PortError>> {
+      if (!active) return denied();
+      let resource: StorageRef, versionId: string;
+      try {
+        const request = fields(input, ['ref', 'versionId']);
+        resource = ref(request['ref']);
+        versionId = nonempty(request['versionId']);
+      } catch {
+        return localFailure('invalid-input', 'Некорректный запрос версии');
+      }
+      try {
+        return await client.history.read(resource, versionId, null);
+      } catch {
+        return localFailure('io-error', 'Не удалось прочитать версию');
       }
     },
     async removeDraft(input: unknown): Promise<Result<null, PortError>> {

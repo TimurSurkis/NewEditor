@@ -70,6 +70,26 @@ test('file IPC: отмена/неверный input не создают ресу
   assert.equal(f.count(), 0);
 });
 
+test('history IPC: точный снимок, строгий DTO и изоляция владельца', async (t) => {
+  const f = await fixture(t);
+  const ref = value(await f.client.registerPath(f.path, 'open'));
+  const ipc = createFileIpc(f.client, async () => null);
+  const foreign = createFileIpc(f.services.createClient({}), async () => null);
+  value(await ipc.loadDocument({ ref }));
+  const versions = value(await ipc.listHistory({ ref }));
+  assert.equal(versions.length, 1);
+  const versionId = versions[0]!.id;
+  assert.equal(value(await ipc.readHistory({ ref, versionId })).text, 'A😀\r\nБ\rlast\n');
+  assert.equal((await foreign.listHistory({ ref })).ok, false);
+  assert.equal((await foreign.readHistory({ ref, versionId })).ok, false);
+  assert.equal((await ipc.listHistory({ ref, path: f.path })).ok, false);
+  assert.equal((await ipc.readHistory({ ref, versionId: '' })).ok, false);
+  assert.equal((await ipc.readHistory({ ref, versionId: 'missing' })).ok, false);
+  assert.equal(await readFile(f.path, 'utf8'), 'A😀\r\nБ\rlast\n');
+  ipc.close();
+  assert.equal((await ipc.listHistory({ ref })).ok, false);
+});
+
 test('asset IPC: проверенные байты, относительный адрес, уникальная запись и изоляция owner', async (t) => {
   const f = await fixture(t);
   const document = join(f.folder, 'Док # %.md');

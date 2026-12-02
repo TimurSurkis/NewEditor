@@ -79,6 +79,97 @@ it('общие undo/redo, выделение и история сохраняю�
   expect(f.editor.getSnapshot(f.id).selection).toEqual({ anchor: 0, head: 3 });
   f.editor.destroy();
 });
+
+it('восстановление точного снимка и метаданных является одной undo/redo без изменения baseline', async () => {
+  const f = fixture();
+  value(f.type('рабочий текст'));
+  const before = f.app.getSnapshot(f.id)!;
+  const snapshot = {
+    text: 'старый\r\nтекст\r',
+    fileMetadata: { encoding: 'windows-1251' as const, bom: false },
+  };
+  await f.editor.restoreSnapshot(f.id, snapshot, before.edit.stateRevision, () => true);
+  let view = f.app.getSnapshot(f.id)!;
+  expect(view.edit.document).toMatchObject(snapshot);
+  expect(view.baseline).toEqual(before.baseline);
+  expect(view.isDirty).toBe(true);
+  await f.editor.history(f.id);
+  view = f.app.getSnapshot(f.id)!;
+  expect(view.edit.document.text).toBe('рабочий текст');
+  expect(view.edit.document.fileMetadata).toEqual({ encoding: 'utf-8', bom: false });
+  await f.editor.history(f.id, true);
+  expect(f.app.getSnapshot(f.id)!.edit.document).toMatchObject(snapshot);
+  f.editor.destroy();
+});
+
+it('восстановление того же снимка не создаёт лишний undo и сохраняет redo', async () => {
+  const f = fixture();
+  value(f.type('текст'));
+  await f.editor.history(f.id);
+  const before = f.app.getSnapshot(f.id)!;
+  expect(before.canRedo).toBe(true);
+  await f.editor.restoreSnapshot(
+    f.id,
+    { text: '', fileMetadata: { encoding: 'utf-8', bom: false } },
+    before.edit.stateRevision,
+    () => true,
+  );
+  const after = f.app.getSnapshot(f.id)!;
+  expect(after.edit.stateRevision).toBe(before.edit.stateRevision);
+  expect(after.canRedo).toBe(true);
+  await f.editor.history(f.id, true);
+  expect(f.app.getSnapshot(f.id)!.edit.document.text).toBe('текст');
+  f.editor.destroy();
+});
+
+it('восстановление не затрагивает сессию при отказе flush', async () => {
+  const f = fixture();
+  value(f.type('рабочий'));
+  f.flush(async () => ({
+    ok: false,
+    error: { code: 'busy', message: 'Ввод не подтверждён', retryable: false },
+  }));
+  const before = f.app.getSnapshot(f.id)!;
+  await f.editor.restoreSnapshot(
+    f.id,
+    { text: 'версия', fileMetadata: { encoding: 'utf-8', bom: false } },
+    before.edit.stateRevision,
+    () => true,
+  );
+  expect(f.app.getSnapshot(f.id)!.edit).toEqual(before.edit);
+  expect(f.editor.getSnapshot(f.id).error).toBe('Ввод не подтверждён');
+  f.editor.destroy();
+});
+
+it.each(['edit', 'selection', 'switch'] as const)(
+  'восстановление отклоняет устаревший результат после flush: %s',
+  async (kind) => {
+    const f = fixture();
+    value(f.type('текущий'));
+    const pending = deferred<Result<void, CommandError>>();
+    f.flush(() => pending.promise);
+    let selected = true;
+    const revision = f.app.getSnapshot(f.id)!.edit.stateRevision;
+    const restoring = f.editor.restoreSnapshot(
+      f.id,
+      { text: 'старый', fileMetadata: { encoding: 'utf-8', bom: false } },
+      revision,
+      () => selected,
+    );
+    if (kind === 'edit') value(f.type('!'));
+    if (kind === 'selection') selected = false;
+    if (kind === 'switch') {
+      f.editor.synchronize([f.id], null);
+      f.editor.synchronize([f.id], f.id);
+    }
+    pending.resolve({ ok: true, value: undefined });
+    await restoring;
+    expect(f.app.getSnapshot(f.id)!.edit.document.text).toBe(
+      kind === 'edit' ? 'текущий!' : 'текущий',
+    );
+    f.editor.destroy();
+  },
+);
 it.each(['cancel', 'edit', 'aba'] as const)(
   'worker: %s не подключает устаревший результат',
   async (kind) => {

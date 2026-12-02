@@ -18,6 +18,11 @@ const application = createDocumentApplication({
   now: () => performance.now(),
 });
 const storage = createRendererStorage(window.desktop);
+const history = {
+  list: (ref: import('../../../core').StorageRef) => storage.history.list(ref, null),
+  read: (ref: import('../../../core').StorageRef, id: string) =>
+    storage.history.read(ref, id, null),
+};
 const documents = createDocumentApplication({
   storage,
   newId: () => crypto.randomUUID(),
@@ -128,6 +133,7 @@ createRoot(root).render(
       application={application}
       workspace={workspace}
       editor={editor}
+      history={history}
     />
   </StrictMode>,
 );

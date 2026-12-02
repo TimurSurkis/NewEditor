@@ -1,16 +1,20 @@
-import { useSyncExternalStore } from 'react';
-import type { WorkspaceApplication } from '../../application';
+import { useState, useSyncExternalStore } from 'react';
+import type { HistoryBrowser, WorkspaceApplication } from '../../application';
 import './Workspace.css';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { SourcePanel } from './SourcePanel';
+import { VersionHistory } from './VersionHistory';
 
 export function Workspace({
   workspace,
   editor,
+  history,
 }: {
   readonly workspace: WorkspaceApplication;
   readonly editor: WorkspaceEditor;
+  readonly history: HistoryBrowser;
 }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
   const state = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
   const active = state.tabs.find((tab) => tab.id === state.activeId);
   return (
@@ -68,6 +72,9 @@ export function Workspace({
         </button>
         {active && (
           <>
+            <button onClick={() => setHistoryOpen(!historyOpen)} aria-expanded={historyOpen}>
+              История версий
+            </button>
             <button
               disabled={
                 active.saving ||
@@ -230,6 +237,15 @@ export function Workspace({
                 </p>
               )}
               <SourcePanel key={active.id} id={active.id} editor={editor} />
+              {historyOpen && (
+                <VersionHistory
+                  key={`${active.id}:${JSON.stringify(active.view.edit.document.location)}`}
+                  tab={active}
+                  workspace={workspace}
+                  editor={editor}
+                  history={history}
+                />
+              )}
               {active.externalError && <p role="alert">Проверка файла: {active.externalError}</p>}
               {active.view.conflict.kind !== 'none' && (
                 <section aria-label="Внешние изменения" className="workspace-conflict">

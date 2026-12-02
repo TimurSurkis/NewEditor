@@ -82,6 +82,37 @@ async function fixture(source, bom = false) {
   return { folder, path, app, page, choose, mode, search, appendVisual, cleanup, original };
 }
 
+test('P7.1: visual восстанавливает Markdown и BOM с общей undo/redo', async () => {
+  const source = '# История\r\n\r\n_текст_\r\n';
+  const f = await fixture(source, true);
+  try {
+    await f.mode(true);
+    await f.appendVisual('!');
+    await f.page.getByLabel('UTF-8 BOM').uncheck();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const saved = await readFile(f.path);
+    expect(saved.subarray(0, 3).equals(Buffer.from([239, 187, 191]))).toBe(false);
+    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    const versions = f.page.getByRole('list', { name: 'Сохранённые версии' }).getByRole('button');
+    await expect(versions).toHaveCount(2);
+    await versions.nth(1).click();
+    await expect(f.page.getByLabel('Сохранённая версия', { exact: true })).toHaveText(source);
+    await f.page.getByRole('button', { name: 'Восстановить версию', exact: true }).click();
+    await expect(f.page.getByLabel('UTF-8 BOM')).toBeChecked();
+    expect(await readFile(f.path)).toEqual(saved);
+    await f.page.getByRole('button', { name: 'Отменить', exact: true }).click();
+    await expect(f.page.getByLabel('UTF-8 BOM')).not.toBeChecked();
+    await f.page.getByRole('button', { name: 'Повторить', exact: true }).click();
+    await expect(f.page.getByLabel('UTF-8 BOM')).toBeChecked();
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path)).toEqual(f.original);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P6.2 increment: mode/format/undo/save/reopen используют файловую сессию и точные CRLF/BOM', async () => {
   const source = '# Title\r\n\r\n_before_ word e\u0301😀\r\n',
     f = await fixture(source, true);

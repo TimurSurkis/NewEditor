@@ -29,12 +29,10 @@ export function createRendererStorage(api: DesktopApi): StorageServices {
       reconcile: (id) => api.reconcileOperation(id),
     },
     history: {
-      async list() {
-        return unsupported();
-      },
-      async read() {
-        return unsupported();
-      },
+      list: (ref, access) =>
+        access === null ? api.listHistory(ref) : Promise.resolve(unsupported()),
+      read: (ref, versionId, access) =>
+        access === null ? api.readHistory(ref, versionId) : Promise.resolve(unsupported()),
     },
     drafts: {
       async put() {

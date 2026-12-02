@@ -5,7 +5,7 @@ import type {
   DocumentAssets,
   TextMatch,
 } from '../../application';
-import type { FileMetadata, Result, SourceSelection } from '../../core';
+import type { DocumentSnapshot, FileMetadata, Result, SourceSelection } from '../../core';
 import {
   markdownStyleState,
   markdownVisibleSelection,
@@ -959,6 +959,57 @@ export class WorkspaceEditor {
       if (result.ok) entry.instance?.render(result.value);
       else this.report(id, result.error.message);
     });
+  }
+  async restoreSnapshot(
+    id: string,
+    snapshot: DocumentSnapshot,
+    expectedRevision: number,
+    stillCurrent: () => boolean,
+  ): Promise<void> {
+    const entry = this.entry(id);
+    if (!entry || entry.view.busy || this.locked.has(id)) return;
+    const generation = this.generation;
+    const location = JSON.stringify(this.app.getSnapshot(id)?.edit.document.location);
+    entry.view = { ...entry.view, busy: true };
+    this.refresh(entry, false);
+    try {
+      const flushed = await this.flush(id);
+      const state = this.app.getSnapshot(id)?.edit;
+      if (
+        !flushed.ok ||
+        !state ||
+        this.active !== id ||
+        generation !== this.generation ||
+        this.locked.has(id) ||
+        state.stateRevision !== expectedRevision ||
+        JSON.stringify(state.document.location) !== location ||
+        !stillCurrent()
+      ) {
+        if (flushed.ok) this.report(id, 'Документ или выбор изменился; повторите восстановление');
+        return;
+      }
+      const frame = this.frame(entry);
+      const result = this.command(entry, () =>
+        this.app.apply(id, {
+          documentId: state.document.id,
+          baseStateRevision: state.stateRevision,
+          body: {
+            changes: [{ from: 0, to: state.document.text.length, insert: snapshot.text }],
+            fileMetadata: snapshot.fileMetadata,
+          },
+          selectionBefore: frame.selection,
+          selectionAfter: boundedSelection(snapshot.text, frame.selection),
+          groupId: null,
+        }),
+      );
+      if (result.ok) entry.instance?.render(result.value);
+      else this.report(id, result.error.message);
+    } finally {
+      if (this.entries.get(id) === entry) {
+        entry.view = { ...entry.view, busy: false };
+        this.refresh(entry, false);
+      }
+    }
   }
   changeMetadata(id: string, metadata: FileMetadata): Promise<void> {
     const value = { encoding: metadata.encoding, bom: metadata.bom };

@@ -9,6 +9,7 @@ import type {
   SessionId,
   SourceSelection,
   StorageRevision,
+  StorageRef,
 } from '../core';
 import type {
   LoadedDocument,
@@ -56,6 +57,12 @@ export interface CommandReply {
   readonly selection: SourceSelection;
 }
 export type CommandError = ModelError | PortError;
+export interface HistoryBrowser {
+  list(
+    ref: StorageRef,
+  ): Promise<Result<readonly { readonly id: string; readonly savedAt: number }[], PortError>>;
+  read(ref: StorageRef, versionId: string): Promise<Result<DocumentSnapshot, PortError>>;
+}
 export interface DocumentApplication {
   create(format: DocumentFormat): SessionId;
   open(ref: import('../core').StorageRef): Promise<Result<SessionId, PortError>>;

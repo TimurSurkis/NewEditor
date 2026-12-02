@@ -301,6 +301,8 @@ async function createWindow(): Promise<void> {
         if (channel === channels.addAsset) return files.addAsset(input);
         if (channel === channels.resolveAsset) return files.resolveAsset(input);
         if (channel === channels.loadDocument) return files.loadDocument(input);
+        if (channel === channels.listHistory) return files.listHistory(input);
+        if (channel === channels.readHistory) return files.readHistory(input);
         if (channel === channels.pickSave) return files.pickSave(input);
         if (channel === channels.saveDocument) return files.saveDocument(input);
         if (channel === channels.getOperation) return files.getOperation(input);

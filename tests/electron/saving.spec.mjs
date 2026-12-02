@@ -196,6 +196,77 @@ test('P7.3: файловые черновики проверяют неизме�
   }
 });
 
+test('P7.5: лимит истории, авточерновики, восстановление версии и перезапуск после сбоя', async () => {
+  let f = await fixture();
+  try {
+    const path = join(f.folder, 'acceptance.txt');
+    await writeFile(path, 'A');
+    await f.configure({ openPaths: [path] });
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    const versions = () =>
+      f.page.getByRole('list', { name: 'Сохранённые версии' }).getByRole('button');
+    const readHistory = async () => {
+      await expect(versions()).toHaveCount(5);
+      const texts = [];
+      for (let i = 0; i < 5; i++) {
+        await versions().nth(i).click();
+        const selected = f.page.getByLabel('Сохранённая версия', { exact: true });
+        await expect(selected).toBeVisible();
+        texts.push(await selected.textContent());
+      }
+      return texts;
+    };
+    for (const [i, text] of ['B', 'C', 'D', 'E', 'F', 'G'].entries()) {
+      await f.append(text);
+      await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+      await expect(versions()).toHaveCount(Math.min(i + 2, 5));
+      expect(await readFile(path, 'utf8')).toBe('A' + 'BCDEFG'.slice(0, i + 1));
+    }
+    const expected = ['ABCDEFG', 'ABCDEF', 'ABCDE', 'ABCD', 'ABC'];
+    expect(await readHistory()).toEqual(expected);
+    await f.append(' draft1');
+    await expect.poll(f.drafts).toEqual(['ABCDEFG draft1']);
+    await f.append(' draft2');
+    await expect.poll(f.drafts).toEqual(['ABCDEFG draft1 draft2']);
+    expect(await readFile(path, 'utf8')).toBe('ABCDEFG');
+    expect(await readHistory()).toEqual(expected);
+    await f.page.getByRole('button', { name: 'Восстановить версию', exact: true }).click();
+    await expect(f.content()).toHaveText('ABC');
+    expect(await readFile(path, 'utf8')).toBe('ABCDEFG');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(path, 'utf8')).toBe('ABC');
+    const restoredHistory = ['ABC', 'ABCDEFG', 'ABCDEF', 'ABCDE', 'ABCD'];
+    await expect.poll(readHistory).toEqual(restoredHistory);
+    await f.append(' after crash');
+    await expect.poll(f.drafts).toEqual(['ABC after crash']);
+    expect(await readHistory()).toEqual(restoredHistory);
+    await f.crash();
+    f = await fixture(f.folder);
+    const panel = f.page.getByRole('region', { name: 'Восстановление черновиков' });
+    await panel
+      .getByRole('listitem')
+      .filter({ hasText: 'acceptance.txt' })
+      .getByRole('button')
+      .click();
+    await expect(f.content()).toHaveText('ABC after crash');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    expect(await readFile(path, 'utf8')).toBe('ABC');
+    await f.page.getByRole('button', { name: 'История версий', exact: true }).click();
+    expect(await readHistory()).toEqual(restoredHistory);
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(path, 'utf8')).toBe('ABC after crash');
+    await expect
+      .poll(readHistory)
+      .toEqual(['ABC after crash', 'ABC', 'ABCDEFG', 'ABCDEF', 'ABCDE']);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P7.1: новый документ и Save As показывают историю текущего ресурса', async () => {
   const f = await fixture();
   try {

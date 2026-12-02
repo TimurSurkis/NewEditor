@@ -440,16 +440,25 @@ export function createWorkspaceApplication(
       return task;
     },
     async reconcile(id) {
-      if (!live || saves.has(id) || snapshot.tabs.find((tab) => tab.id === id)?.saving) return;
-      publish({ errors: Object.freeze([]) });
-      if (beforeLeave && !(await leave(id))) return;
+      if (!live || snapshot.ending || saves.has(id)) return;
+      const task = Promise.resolve().then(async () => {
+        try {
+          publish({ errors: Object.freeze([]) });
+          if (beforeLeave && !(await leave(id))) return null;
+          const result = await documents.reconcileSave(id);
+          if (live) feedback(id, result);
+          return result;
+        } catch {
+          issue('Не удалось проверить сохранение');
+          return null;
+        } finally {
+          saves.delete(id);
+          updateTab(id, { saving: false });
+        }
+      });
+      saves.set(id, task);
       updateTab(id, { saving: true });
-      try {
-        const result = await documents.reconcileSave(id);
-        if (live) feedback(id, result);
-      } finally {
-        updateTab(id, { saving: false });
-      }
+      await task;
     },
     async refreshExternal() {
       await observation?.refresh();

@@ -256,11 +256,16 @@ describe('сохранение и конкурентные операции DM-0
       edit: { document: { text: 'AB' } },
     });
     expect(value(await storage.drafts.list())).toMatchObject([
-      { snapshot: { text: 'AB' }, stateRevision: 2 },
+      {
+        snapshot: { text: 'AB' },
+        baseline: { text: 'A' },
+        location: target().ref,
+        stateRevision: 3,
+      },
     ]);
     expect(value(await storage.documents.load(target().ref, null)).snapshot.text).toBe('A');
   });
-  it('не теряет смену encoding во время сохранения и повторяет тот же draft record', async () => {
+  it('переносит смену encoding во время первого сохранения, не меняя sourceRevision', async () => {
     const { app, storage } = setup();
     const id = app.create('txt');
     const originalSave = storage.documents.save,
@@ -278,18 +283,72 @@ describe('сохранение и конкурентные операции DM-0
       ),
     );
     await app.flushDraft(id);
-    const record = value(await storage.drafts.list())[0];
     gate.resolve();
     await saving;
+    const record = value(await storage.drafts.list())[0];
+    expect(record).toMatchObject({
+      location: target().ref,
+      stateRevision: 2,
+      snapshot: { fileMetadata: { encoding: 'windows-1251', bom: false } },
+    });
     await app.flushDraft(id);
     expect(value(await storage.drafts.list())[0]).toEqual(record);
     expect(app.getSnapshot(id)).toMatchObject({
       isDirty: true,
       edit: {
-        stateRevision: 1,
+        stateRevision: 2,
         document: { sourceRevision: 0, fileMetadata: { encoding: 'windows-1251' } },
       },
     });
+  });
+  it('сохраняет undo к старой базе при неизвестном исходе, затем переносит черновик', async () => {
+    const { app, storage } = setup();
+    const id = app.create('txt');
+    append(app, id, 'A');
+    await app.flushDraft(id);
+    const save = storage.documents.save.bind(storage.documents),
+      gate = deferred<void>();
+    vi.spyOn(storage.documents, 'save').mockImplementation(async (request) => {
+      await gate.promise;
+      const result = await save(request);
+      if (result.kind !== 'saved') return result;
+      return { kind: 'unknown', operationId: request.operationId, error: ioError };
+    });
+    const saving = app.save(id, target());
+    value(app.undo(id));
+    expect(app.getSnapshot(id)?.isDirty).toBe(false);
+    await app.flushDraft(id);
+    expect(value(await storage.drafts.list())[0]?.snapshot.text).toBe('');
+    gate.resolve();
+    expect((await saving).kind).toBe('unknown');
+    await app.flushDraft(id);
+    expect(value(await storage.drafts.list())[0]?.snapshot.text).toBe('');
+    expect((await app.reconcileSave(id)).kind).toBe('saved');
+    expect(app.getSnapshot(id)).toMatchObject({ isDirty: true, canRedo: true });
+    expect(value(await storage.drafts.list())[0]).toMatchObject({
+      location: target().ref,
+      baseline: { text: 'A' },
+      snapshot: { text: '' },
+    });
+  });
+  it('очищает черновик undo к старой базе после подтверждённого отказа записи', async () => {
+    const { app, storage } = setup();
+    const id = app.create('txt');
+    append(app, id, 'A');
+    const gate = deferred<void>();
+    vi.spyOn(storage.documents, 'save').mockImplementation(async () => {
+      await gate.promise;
+      return { kind: 'not-written', error: ioError };
+    });
+    const saving = app.save(id, target());
+    value(app.undo(id));
+    await app.flushDraft(id);
+    const [draft] = value(await storage.drafts.list());
+    expect(draft?.snapshot.text).toBe('');
+    gate.resolve();
+    expect((await saving).kind).toBe('not-written');
+    expect(value(await storage.drafts.list())).toEqual([]);
+    expect(value(await storage.drafts.put(draft!))).toEqual({ accepted: false });
   });
   it('объединяет следующие save; снимок следующего запроса создаётся при старте', async () => {
     const { app, storage } = setup();

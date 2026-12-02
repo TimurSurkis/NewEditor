@@ -245,6 +245,84 @@ it('closeAll ждёт открытие, отключает создание но
   workspace.dispose();
 });
 
+it('closeAll ждёт начатое сохранение и не отбрасывает появившиеся правки', async () => {
+  const f = fixture(),
+    entered = deferred<void>(),
+    release = deferred<void>(),
+    save = f.storage.documents.save.bind(f.storage.documents);
+  vi.spyOn(f.storage.documents, 'save').mockImplementation(async (request) => {
+    entered.resolve();
+    await release.promise;
+    return save(request);
+  });
+  await f.workspace.create('txt');
+  const id = f.workspace.getSnapshot().activeId!;
+  f.edit(id, 'A');
+  const saving = f.workspace.save(id);
+  await entered.promise;
+  const closing = f.workspace.closeAll();
+  expect(f.workspace.getSnapshot().ending).toBe(true);
+  f.edit(id, 'B');
+  expect(f.dialogs.confirmClose).not.toHaveBeenCalled();
+  release.resolve();
+  expect((await saving)?.kind).toBe('saved');
+  expect(await closing).toBe(false);
+  expect(value(await f.storage.documents.load(f.target.ref, null)).snapshot.text).toBe('A');
+  expect(f.app.getSnapshot(id)).toMatchObject({
+    isDirty: true,
+    edit: { document: { text: 'AB' } },
+  });
+  expect(f.dialogs.confirmClose).toHaveBeenCalledTimes(1);
+  expect(f.workspace.getSnapshot().ending).toBe(false);
+  f.workspace.dispose();
+});
+
+it('closeAll после history-pending сохраняет вкладку и разрешает выход после reconcile', async () => {
+  const f = fixture(),
+    entered = deferred<void>(),
+    release = deferred<void>(),
+    save = f.storage.documents.save.bind(f.storage.documents);
+  vi.spyOn(f.storage.documents, 'save').mockImplementation(async (request) => {
+    entered.resolve();
+    await release.promise;
+    const result = await save(request);
+    if (result.kind !== 'saved') throw new Error('save');
+    return {
+      kind: 'history-pending',
+      receipt: result.receipt,
+      error: { code: 'io-error', message: 'pending', retryable: true },
+    };
+  });
+  await f.workspace.create('txt');
+  const id = f.workspace.getSnapshot().activeId!;
+  f.edit(id, 'A');
+  const saving = f.workspace.save(id);
+  await entered.promise;
+  const closing = f.workspace.closeAll();
+  release.resolve();
+  expect((await saving)?.kind).toBe('history-pending');
+  expect(await closing).toBe(false);
+  expect(f.app.getSnapshot(id)?.save.kind).toBe('history-pending');
+  expect(f.workspace.getSnapshot().tabs).toHaveLength(1);
+  const checking = deferred<void>(),
+    releaseCheck = deferred<void>(),
+    getOperation = f.storage.documents.getOperation.bind(f.storage.documents);
+  vi.spyOn(f.storage.documents, 'getOperation').mockImplementation(async (operationId) => {
+    checking.resolve();
+    await releaseCheck.promise;
+    return getOperation(operationId);
+  });
+  const reconciling = f.workspace.reconcile(id);
+  await checking.promise;
+  const closingAgain = f.workspace.closeAll();
+  expect(f.workspace.getSnapshot().ending).toBe(true);
+  expect(f.workspace.getSnapshot().tabs).toHaveLength(1);
+  releaseCheck.resolve();
+  await reconciling;
+  expect(await closingAgain).toBe(true);
+  f.workspace.dispose();
+});
+
 it('Save As после переключения сохраняет исходную сессию и её новые правки', async () => {
   const f = fixture(),
     entered = deferred<void>(),

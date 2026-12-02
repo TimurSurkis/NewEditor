@@ -290,7 +290,12 @@ class Application implements DocumentApplication {
     const s = this.sessions.get(id);
     if (!s) return { ok: false, error: missing() };
     if (s.closing) return { ok: false, error: busy() };
-    if (!s.view.isDirty) return this.clearDraft(s, s.view.edit.stateRevision);
+    if (!s.view.isDirty) {
+      const { save, edit } = s.view;
+      if (save.kind !== 'saving' && save.kind !== 'unknown')
+        return this.clearDraft(s, edit.stateRevision);
+      if (edit.stateRevision <= save.attempt.capturedStateRevision) return ok(undefined);
+    }
     if (s.draft.stateRevision <= s.clearedThrough) return ok(undefined);
     const draft = s.draft;
     const sequence = ++s.draftSequence;
@@ -657,24 +662,43 @@ class Application implements DocumentApplication {
     }
     if (!this.live(s)) return result;
     s.saveGeneration++;
+    const previous = s.view.edit;
     if (result.kind === 'saved' || result.kind === 'history-pending') {
-      const old = s.view.edit.document.location;
-      if (old && !sameRef(old, result.receipt.ref)) this.locations.delete(key(old));
-      this.locations.set(key(result.receipt.ref), s.view.sessionId);
+      const { ref, storageRevision } = result.receipt;
+      const old = previous.document.location;
+      const moved = !sameRef(old, ref);
+      const dirty = !equalSnapshots(previous.document, request.snapshot);
+      const rebase =
+        dirty &&
+        (!sameRef(s.draft.location, ref) ||
+          s.draft.baseStorageRevision !== storageRevision ||
+          !equalSnapshots(s.draft.baseline, request.snapshot));
+      const canRebase = rebase && previous.stateRevision < Number.MAX_SAFE_INTEGER;
+      const edit = {
+        stateRevision: previous.stateRevision + Number(canRebase),
+        document: { ...previous.document, location: ref },
+      };
+      if (canRebase) s.draft = this.captureDraft(s, edit, request.snapshot, storageRevision);
+      if (old && moved) this.locations.delete(key(old));
+      this.locations.set(key(ref), s.view.sessionId);
       this.publish(s, {
-        edit: {
-          ...s.view.edit,
-          document: { ...s.view.edit.document, location: result.receipt.ref },
-        },
+        edit,
         baseline: request.snapshot,
-        storageRevision: result.receipt.storageRevision,
+        storageRevision,
         save:
           result.kind === 'saved'
             ? { kind: 'idle' }
             : { kind: 'history-pending', attempt, receipt: result.receipt, error: result.error },
-        ...(!sameRef(old, result.receipt.ref) ? { conflict: { kind: 'none' as const } } : {}),
+        ...(moved ? { conflict: { kind: 'none' as const } } : {}),
       });
-      await this.clearDraft(s, attempt.capturedStateRevision);
+      if (rebase && !canRebase) {
+        this.draftFeedback(s, ++s.draftSequence, {
+          ok: false,
+          error: error('invalid-input', 'Исчерпана ревизия черновика'),
+        });
+      } else if (!canRebase || (await this.flushDraft(s.view.sessionId)).ok) {
+        await this.clearDraft(s, dirty ? attempt.capturedStateRevision : edit.stateRevision);
+      }
     } else if (result.kind === 'unknown')
       this.publish(s, { save: { kind: 'unknown', attempt, error: result.error } });
     else if (result.kind === 'not-written')
@@ -691,6 +715,13 @@ class Application implements DocumentApplication {
             }
           : {}),
       });
+    if (
+      (result.kind === 'not-written' || result.kind === 'conflict') &&
+      s.view.edit.stateRevision === previous.stateRevision &&
+      !s.view.isDirty &&
+      previous.stateRevision > attempt.capturedStateRevision
+    )
+      await this.clearDraft(s, previous.stateRevision);
     return result;
   }
 }

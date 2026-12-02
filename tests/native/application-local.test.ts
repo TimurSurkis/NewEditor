@@ -98,10 +98,98 @@ test('application/local: старый save сохраняет снимок, но
   assert.equal(f.view().isDirty, true);
   assert.equal(await readFile(f.path, 'utf8'), 'initialA');
   value(await f.app.flushDraft(f.id));
-  assert.deepEqual(value(await f.client.drafts.list()), [draft]);
+  assert.deepEqual(value(await f.client.drafts.list()), [
+    {
+      ...draft,
+      baseline: f.view().baseline,
+      baseStorageRevision: f.view().storageRevision,
+      stateRevision: draft.stateRevision + 1,
+    },
+  ]);
   assert.equal((await f.app.save(f.id)).kind, 'saved');
   assert.deepEqual(value(await f.client.drafts.list()), []);
   assert.equal(await readFile(f.path, 'utf8'), 'initialAB');
+});
+
+test('application/local: поздний черновик Save As после перезапуска привязан к новой цели', async (t) => {
+  const io = createFileWriter(),
+    entered = gate(),
+    release = gate();
+  const f = await fixture(t, {
+    fileIO: {
+      ...io,
+      async prepare(...args) {
+        entered.resolve();
+        await release.promise;
+        return io.prepare(...args);
+      },
+    },
+  });
+  t.after(() => release.resolve());
+  const path = join(f.folder, 'copy.txt');
+  const ref = value(await f.client.registerPath(path, 'save-target'));
+  append(f.app, f.id, 'A');
+  const saving = f.app.save(f.id, { ref, expectedRevision: null });
+  await entered.promise;
+  append(f.app, f.id, 'B');
+  value(await f.app.flushDraft(f.id));
+  const [old] = value(await f.client.drafts.list());
+  assert.ok(old);
+  assert.deepEqual(old.location, f.ref);
+  f.database.connection.exec(
+    "CREATE TRIGGER fail_rebase BEFORE UPDATE ON draft_records BEGIN SELECT RAISE(ABORT, 'test'); END;",
+  );
+  release.resolve();
+  assert.equal((await saving).kind, 'saved');
+  assert.equal(f.view().draftError?.code, 'io-error');
+  assert.deepEqual(value(await f.client.drafts.list()), [old]);
+  f.database.connection.exec('DROP TRIGGER fail_rebase');
+  value(await f.app.flushDraft(f.id));
+  assert.equal(f.view().draftError, null);
+  assert.deepEqual(value(await f.client.drafts.put(old)), { accepted: false });
+  assert.equal(await readFile(f.path, 'utf8'), 'initial');
+  assert.equal(await readFile(path, 'utf8'), 'initialA');
+  f.services.close();
+  f.database.close();
+
+  const db = openServiceDatabase(join(f.folder, 'service.sqlite'));
+  const services = createLocalServices(db, { signals: new ManualSignals() });
+  try {
+    value(await services.ready);
+    const client = services.createClient({});
+    const [choice] = value(await client.listDraftRecovery());
+    assert.ok(choice);
+    assert.equal(choice.displayName, 'copy.txt');
+    assert.equal(choice.stateRevision, old.stateRevision + 1);
+    const { draft, file } = value(
+      await client.claimDraftRecovery(choice.key, choice.stateRevision),
+    );
+    assert.deepEqual(file, ref);
+    const app = createDocumentApplication({
+      storage: client,
+      newId: (kind) => `${kind}-${randomUUID()}`,
+      now: Date.now,
+    });
+    const id = value(
+      app.restoreDraft({
+        draft,
+        file: await client.documents.load(ref, null),
+        displayName: choice.displayName,
+      }),
+    );
+    const view = app.getSnapshot(id)!;
+    assert.equal(view.edit.document.text, 'initialAB');
+    assert.equal(view.baseline.text, 'initialA');
+    assert.equal(view.isDirty, true);
+    assert.equal(view.conflict.kind, 'none');
+    assert.equal(await readFile(path, 'utf8'), 'initialA');
+    assert.deepEqual(value(await app.close(id, 'discard')), { closed: true });
+    assert.deepEqual(value(await client.drafts.put(draft)), { accepted: false });
+    assert.deepEqual(value(await client.drafts.list()), []);
+  } finally {
+    services.close();
+    db.close();
+  }
 });
 
 test('application/local: отказ очистки черновика не превращает подтверждённый save в отказ', async (t) => {

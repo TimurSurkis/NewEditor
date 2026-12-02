@@ -363,13 +363,15 @@ test('P5.3: CP1251/UTF-8 BOM и ошибка непредставимого те
   }
 });
 
-test('P5.3: Save/Discard/Cancel вкладки и отмена выбора цели', async () => {
+test('P5.3/P7.4: Save/Discard/Cancel вкладки, очистка черновика и отмена выбора цели', async () => {
   const f = await fixture();
   try {
     await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
     await f.append('keep');
+    await expect.poll(f.drafts).toEqual(['keep']);
     await f.page.getByRole('button', { name: 'Закрыть Без имени 1.txt', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(1);
+    expect(await f.drafts()).toEqual(['keep']);
     await f.configure({ decision: 0, savePaths: [] });
     await f.page.getByRole('button', { name: 'Закрыть Без имени 1.txt', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(1);
@@ -378,11 +380,14 @@ test('P5.3: Save/Discard/Cancel вкладки и отмена выбора це
     await f.page.getByRole('button', { name: 'Закрыть Без имени 1.txt', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(0);
     expect(await readFile(path, 'utf8')).toBe('keep');
+    expect(await f.drafts()).toEqual([]);
     await f.page.getByRole('button', { name: 'Новый TXT', exact: true }).click();
     await f.append('discard');
+    await expect.poll(f.drafts).toEqual(['discard']);
     await f.configure({ decision: 1 });
     await f.page.getByRole('button', { name: 'Закрыть Без имени 2.txt', exact: true }).click();
     await expect(f.page.getByRole('tab')).toHaveCount(0);
+    expect(await f.drafts()).toEqual([]);
   } finally {
     await f.cleanup();
   }
@@ -504,7 +509,7 @@ test('P5.3: ошибка записи оставляет текст; после 
   }
 });
 
-test('P5.3: history-pending отображается отдельно и reconcile не затирает внешний файл', async () => {
+test('P5.3/P7.4: history-pending блокирует выход, reconcile не затирает внешний файл', async () => {
   const f = await fixture();
   try {
     const path = join(f.folder, 'pending.txt');
@@ -512,6 +517,7 @@ test('P5.3: history-pending отображается отдельно и reconci
     await f.configure({ openPaths: [path] });
     await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
     await f.append('ours');
+    await expect.poll(f.drafts).toEqual(['oldours']);
     const trigger = async (create) =>
       f.app.evaluate(({ app }, create) => {
         const require = process
@@ -535,6 +541,13 @@ test('P5.3: history-pending отображается отдельно и reconci
     await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
     await expect(f.page.getByTestId('save-state')).toContainText('история ожидает');
     expect(await readFile(path, 'utf8')).toBe('oldours');
+    await expect.poll(f.drafts).toEqual([]);
+    await f.app.evaluate(({ app }) => app.quit());
+    await expect(f.page.getByText('Сначала проверьте незавершённое сохранение.')).toBeVisible();
+    await expect(f.page.getByRole('tab', { name: 'pending.txt' })).toBeVisible();
+    expect(await f.page.evaluate(() => window.desktop.getStorageHealth())).toMatchObject({
+      ok: true,
+    });
     await writeFile(path, 'external');
     await trigger(false);
     await f.page.getByRole('button', { name: 'Проверить сохранение', exact: true }).click();

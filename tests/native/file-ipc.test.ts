@@ -90,6 +90,32 @@ test('history IPC: точный снимок, строгий DTO и изоляц
   assert.equal((await ipc.listHistory({ ref })).ok, false);
 });
 
+test('draft IPC: поздние put не перезаписывают новые ревизии и не обходят очистку', async (t) => {
+  const f = await fixture(t);
+  const ipc = createFileIpc(f.client, async () => null);
+  const foreign = createFileIpc(f.services.createClient({}), async () => null);
+  const baseline = { text: '', fileMetadata: { encoding: 'utf-8' as const, bom: false } };
+  const old = {
+    key: { documentId: 'document', sessionId: 'session' },
+    format: 'markdown',
+    location: null,
+    snapshot: { ...baseline, text: '# Старый' },
+    baseline,
+    baseStorageRevision: null,
+    stateRevision: 1,
+  };
+  const newer = { ...old, snapshot: { ...baseline, text: '# Новый\r\n' }, stateRevision: 2 };
+  assert.equal((await ipc.putDraft({ ...old, path: f.path })).ok, false);
+  assert.equal(value(await ipc.putDraft(newer)).accepted, true);
+  assert.equal(value(await ipc.putDraft(old)).accepted, false);
+  assert.equal((await foreign.putDraft({ ...newer, stateRevision: 3 })).ok, false);
+  value(await ipc.removeDraft({ key: old.key, through: 1 }));
+  assert.deepEqual(value(await f.client.drafts.list()), [newer]);
+  value(await ipc.removeDraft({ key: old.key, through: 2 }));
+  assert.equal(value(await ipc.putDraft(newer)).accepted, false);
+  assert.deepEqual(value(await f.client.drafts.list()), []);
+});
+
 test('asset IPC: проверенные байты, относительный адрес, уникальная запись и изоляция owner', async (t) => {
   const f = await fixture(t);
   const document = join(f.folder, 'Док # %.md');

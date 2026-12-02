@@ -232,9 +232,7 @@ export function Workspace({
                               : 'Новый документ'}
               </p>
               {active.view.draftError && (
-                <p role="alert">
-                  Файл и очистка черновика — отдельные результаты: {active.view.draftError.message}
-                </p>
+                <p role="alert">Авточерновик: {active.view.draftError.message}</p>
               )}
               <SourcePanel key={active.id} id={active.id} editor={editor} />
               {historyOpen && (

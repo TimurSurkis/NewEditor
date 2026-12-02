@@ -2,6 +2,7 @@ import type { DocumentSnapshot, Result, StorageRef } from '../../../core';
 import type {
   AssetPayload,
   DraftKey,
+  DraftRecord,
   LoadedDocument,
   OperationStatus,
   PortError,
@@ -42,6 +43,7 @@ export interface DesktopApi {
   loadDocument(ref: StorageRef): Promise<Result<LoadedDocument, PortError>>;
   listHistory(ref: StorageRef): Promise<Result<readonly VersionSummary[], PortError>>;
   readHistory(ref: StorageRef, versionId: string): Promise<Result<DocumentSnapshot, PortError>>;
+  putDraft(draft: DraftRecord): Promise<Result<{ readonly accepted: boolean }, PortError>>;
   removeDraft(key: DraftKey, through: number): Promise<Result<null, PortError>>;
   pickSave(input: SaveDialogRequest): Promise<Result<SaveDialogResult | null, PortError>>;
   saveDocument(input: SaveRequest): Promise<SaveResult>;
@@ -101,6 +103,10 @@ export interface DesktopIpcMap {
     readonly request: { readonly ref: StorageRef; readonly versionId: string };
     readonly response: Result<DocumentSnapshot, PortError>;
   };
+  'draft:put': {
+    readonly request: DraftRecord;
+    readonly response: Result<{ readonly accepted: boolean }, PortError>;
+  };
   'draft:remove': {
     readonly request: { readonly key: DraftKey; readonly through: number };
     readonly response: Result<null, PortError>;
@@ -142,6 +148,7 @@ export const channels = {
   loadDocument: 'document:load',
   listHistory: 'history:list',
   readHistory: 'history:read',
+  putDraft: 'draft:put',
   removeDraft: 'draft:remove',
   pickSave: 'dialog:save',
   saveDocument: 'document:save',

@@ -35,9 +35,7 @@ export function createRendererStorage(api: DesktopApi): StorageServices {
         access === null ? api.readHistory(ref, versionId) : Promise.resolve(unsupported()),
     },
     drafts: {
-      async put() {
-        return unsupported();
-      },
+      put: (draft) => api.putDraft(draft),
       async list() {
         return unsupported();
       },

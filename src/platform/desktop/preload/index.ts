@@ -28,6 +28,7 @@ const desktop: DesktopApi = {
   loadDocument: (ref) => request(channels.loadDocument, { ref }),
   listHistory: (ref) => request(channels.listHistory, { ref }),
   readHistory: (ref, versionId) => request(channels.readHistory, { ref, versionId }),
+  putDraft: (draft) => request(channels.putDraft, draft),
   removeDraft: (key, through) => request(channels.removeDraft, { key, through }),
   pickSave: (input) => request(channels.pickSave, input),
   saveDocument: (input) => write(channels.saveDocument, input, input?.operationId ?? ''),

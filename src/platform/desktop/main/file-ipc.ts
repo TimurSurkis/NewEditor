@@ -18,7 +18,7 @@ import type {
 } from '../../../ports';
 import type { LocalClient } from './persistence/local-services';
 import { fields, nonempty, parseSaveRequest, requestHash } from './persistence/save-data';
-import { draftRevision, parseDraftKey } from './persistence/draft-data';
+import { draftRevision, parseDraftKey, parseDraftRecord } from './persistence/draft-data';
 import { localFailure } from './persistence/errors';
 import { resolveLocalPath } from './persistence/path-registry';
 import { createFileProbe } from './persistence/file-reader';
@@ -467,6 +467,11 @@ export function createFileIpc(
       } catch {
         return localFailure('io-error', 'Не удалось прочитать версию');
       }
+    },
+    async putDraft(input: unknown): Promise<Result<{ readonly accepted: boolean }, PortError>> {
+      if (!active) return denied();
+      const parsed = parseDraftRecord(input);
+      return parsed.ok ? client.drafts.put(parsed.value) : parsed;
     },
     async removeDraft(input: unknown): Promise<Result<null, PortError>> {
       if (!active) return denied();

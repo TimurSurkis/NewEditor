@@ -33,6 +33,7 @@ it('renderer передаёт операции и историю через фи
       ok: true as const,
       value: { text: 'A\r\n', fileMetadata: { encoding: 'utf-8' as const, bom: false } },
     })),
+    putDraft: vi.fn(async () => ({ ok: true as const, value: { accepted: true } })),
     removeDraft: vi.fn(async () => ({ ok: true as const, value: null })),
     async pickSave() {
       return { ok: true, value: null };

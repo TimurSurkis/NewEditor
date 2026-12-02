@@ -8,6 +8,7 @@ import {
 } from '../../../application';
 import { createMemoryStorage } from '../../memory';
 import { createRendererStorage } from './local-storage';
+import { scheduleDrafts } from './draft-scheduler';
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Не найден корневой элемент интерфейса');
@@ -76,6 +77,7 @@ const synchronize = () => {
   );
 };
 const stop = workspace.subscribe(synchronize);
+const stopDrafts = scheduleDrafts(workspace, documents);
 synchronize();
 let resolvingClose = false;
 const stopClose = window.desktop.onCloseRequested(() => {
@@ -122,6 +124,7 @@ if (import.meta.hot)
   import.meta.hot.dispose(() => {
     window.removeEventListener('beforeunload', beforeUnload);
     stop();
+    stopDrafts();
     stopClose();
     editor.destroy();
     workspace.dispose();

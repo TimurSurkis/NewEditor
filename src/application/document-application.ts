@@ -247,15 +247,16 @@ class Application implements DocumentApplication {
     if (s.closing) return { ok: false, error: busy() };
     if (!s.view.isDirty) return this.clearDraft(s, s.view.edit.stateRevision);
     if (s.draft.stateRevision <= s.clearedThrough) return ok(undefined);
+    const draft = s.draft;
     const sequence = ++s.draftSequence;
     let result: Result<void, PortError>;
     try {
-      const put = await this.options.storage.drafts.put(s.draft);
+      const put = await this.options.storage.drafts.put(draft);
       result = put.ok ? ok(undefined) : put;
     } catch {
       result = { ok: false, error: error('io-error', 'Не удалось записать черновик') };
     }
-    this.draftFeedback(s, sequence, result);
+    if (draft === s.draft) this.draftFeedback(s, sequence, result);
     return result;
   }
 

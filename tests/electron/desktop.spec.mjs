@@ -54,6 +54,7 @@ test('React, sandbox, IPC, SQLite, навигация и один экземпл
         'onCloseRequested',
         'pickOpen',
         'pickSave',
+        'putDraft',
         'readHistory',
         'reconcileOperation',
         'refreshResources',

@@ -1,6 +1,7 @@
 {
   "name": "neweditor",
   "version": "0.1.0",
+  "desktopName": "org.neweditor.desktop.desktop",
   "private": true,
   "description": "Учебный текстовый редактор TXT и Markdown",
   "author": "NewEditor contributors",

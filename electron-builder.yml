@@ -11,9 +11,15 @@ asar: true
 asarUnpack:
   - node_modules/better-sqlite3/**
 npmRebuild: true
+artifactBuildCompleted: scripts/verify-appimage.mjs
 linux:
   target: AppImage
   category: Utility
+  syncDesktopName: true
+  executableArgs: []
+  extraFiles:
+    - from: scripts/linux-apprun.sh
+      to: AppRun
 win:
   target: nsis
 mac:

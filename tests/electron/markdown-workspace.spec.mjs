@@ -935,50 +935,68 @@ test('P6.2 completion: физический select-all/cut известных б
   }
 });
 
-test('P8.3: isolated source tab switching benchmark', async () => {
-  test.skip(!process.env.NEWEDITOR_BENCHMARK, 'Изолированный benchmark запускается отдельно');
-  const first = ('# First\n\n' + 'First paragraph.\n\n'.repeat(700)).slice(0, 10 * 1024);
-  const second = ('# Second\n\n' + 'Second paragraph.\n\n'.repeat(6000)).slice(0, 100 * 1024);
-  const f = await fixture(first);
-  try {
-    const path = join(f.folder, 'Second.md');
-    await writeFile(path, second);
-    await f.choose(path);
-    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
-    await expect(f.page.getByRole('tab')).toHaveCount(2);
-    const times = [];
-    for (let i = 0; i < 34; i++) {
-      const name = i % 2 === 0 ? 'Заметки.md' : 'Second.md';
-      const elapsed = await f.page.evaluate(async (tabName) => {
-        const tab = [...document.querySelectorAll('[role=tab]')].find(
-          (element) => element.textContent.trim() === tabName,
+for (const visual of [false, true]) {
+  test(`P8.3: isolated ${visual ? 'visual' : 'source'} tab switching benchmark`, async () => {
+    test.skip(!process.env.NEWEDITOR_BENCHMARK, 'Изолированный benchmark запускается отдельно');
+    test.setTimeout(120000);
+    const first = ('# First\n\n' + 'First paragraph.\n\n'.repeat(700)).slice(0, 10 * 1024);
+    const second = ('# Second\n\n' + 'Second paragraph.\n\n'.repeat(6000)).slice(0, 100 * 1024);
+    const f = await fixture(first);
+    try {
+      const path = join(f.folder, 'Second.md');
+      await writeFile(path, second);
+      await f.choose(path);
+      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await expect(f.page.getByRole('tab')).toHaveCount(2);
+      if (visual) {
+        await f.mode(true);
+        await f.page.getByRole('tab', { name: 'Заметки.md', exact: true }).click();
+        await f.mode(true);
+        await f.page.getByRole('tab', { name: 'Second.md', exact: true }).click();
+        await expect(f.page.locator('.workspace-visual-editor h1')).toHaveText('Second');
+      }
+      const times = [];
+      for (let i = 0; i < 34; i++) {
+        const name = i % 2 === 0 ? 'Заметки.md' : 'Second.md';
+        const elapsed = await f.page.evaluate(async (tabName) => {
+          const tab = [...document.querySelectorAll('[role=tab]')].find(
+            (element) => element.textContent.trim() === tabName,
+          );
+          if (!tab) throw new Error(`Вкладка не найдена: ${tabName}`);
+          const start = performance.now();
+          tab.click();
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+          return performance.now() - start;
+        }, name);
+        await expect(f.page.getByRole('tab', { name, exact: true })).toHaveAttribute(
+          'aria-selected',
+          'true',
         );
-        if (!tab) throw new Error(`Вкладка не найдена: ${tabName}`);
-        const start = performance.now();
-        tab.click();
-        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return performance.now() - start;
-      }, name);
-      await expect(f.page.getByRole('tab', { name, exact: true })).toHaveAttribute(
-        'aria-selected',
-        'true',
+        if (visual) {
+          await expect(f.page.locator('.workspace-visual-editor h1')).toHaveText(
+            i % 2 === 0 ? 'First' : 'Second',
+          );
+        } else {
+          await expect(f.page.locator('.workspace-source-editor .cm-content')).toContainText(
+            i % 2 === 0 ? 'First' : 'Second',
+          );
+        }
+        if (i >= 4) times.push(elapsed);
+      }
+      times.sort((a, b) => a - b);
+      console.log(
+        'P83_TAB_BENCHMARK',
+        JSON.stringify({ visual, samples: times, median: times[15], p95: times[28] }),
       );
-      await expect(f.page.locator('.workspace-source-editor .cm-content')).toContainText(
-        i % 2 === 0 ? 'First' : 'Second',
-      );
-      if (i >= 4) times.push(elapsed);
+      expect(await readFile(f.path, 'utf8')).toBe(first);
+      expect(await readFile(path, 'utf8')).toBe(second);
+    } finally {
+      await f.cleanup();
     }
-    times.sort((a, b) => a - b);
-    console.log(
-      'P83_TAB_BENCHMARK',
-      JSON.stringify({ samples: times, median: times[15], p95: times[28] }),
-    );
-    expect(await readFile(f.path, 'utf8')).toBe(first);
-    expect(await readFile(path, 'utf8')).toBe(second);
-  } finally {
-    await f.cleanup();
-  }
-});
+  });
+}
 
 test('P6.2 MG-10: isolated file source/visual 10K/100K/1M, 30 edits and undo', async () => {
   test.skip(

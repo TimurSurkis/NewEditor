@@ -1,7 +1,7 @@
 import type { DocumentFormat, Result, StorageRef } from '../core';
 import type { PortError, ResourceEvents, SaveResult, SaveTarget } from '../ports';
 import { createWorkspaceObservation } from './workspace-observation';
-import type { CommandError, DocumentApplication, SessionView } from './contracts';
+import type { CommandError, DocumentApplication, DraftRecovery, SessionView } from './contracts';
 
 export interface OpenDialogResult {
   readonly documents: readonly { readonly ref: StorageRef; readonly displayName: string }[];
@@ -45,6 +45,7 @@ export interface WorkspaceApplication {
   create(format: DocumentFormat): Promise<void>;
   select(id: string): Promise<void>;
   open(selected?: OpenDialogResult): Promise<void>;
+  recoverDraft(read: () => Promise<Result<DraftRecovery, PortError>>): Promise<boolean>;
   close(id: string): Promise<void>;
   closeAll(): Promise<boolean>;
   save(id: string, saveAs?: boolean): Promise<SaveResult | null>;
@@ -78,6 +79,7 @@ export function createWorkspaceApplication(
   let serial = 0,
     live = true,
     opening: Promise<void> | null = null;
+  let recovering: Promise<boolean> | null = null;
   const saves = new Map<string, Promise<SaveResult | null>>(),
     selectedNames = new Map<string, string>();
   let closingIntent: Promise<boolean> | null = null;
@@ -281,7 +283,7 @@ export function createWorkspaceApplication(
         publish({ activeId: id });
     },
     open(selected) {
-      if (!live || snapshot.ending) return Promise.resolve();
+      if (!live || snapshot.ending || recovering) return Promise.resolve();
       if (opening) return opening;
       opening = Promise.resolve().then(async () => {
         try {
@@ -318,6 +320,37 @@ export function createWorkspaceApplication(
       publish({ opening: true, errors: Object.freeze([]) });
       return opening;
     },
+    recoverDraft(read) {
+      if (!live || snapshot.ending || opening || recovering) return Promise.resolve(false);
+      recovering = Promise.resolve().then(async () => {
+        try {
+          const previous = snapshot.activeId;
+          if (!(await leave(previous))) return false;
+          const result = await read();
+          if (!live) return false;
+          if (!result.ok) {
+            issue(result.error.message);
+            return false;
+          }
+          const restored = documents.restoreDraft(result.value);
+          if (!restored.ok) {
+            issue(restored.error.message);
+            return false;
+          }
+          const activate = snapshot.activeId === previous && (await leave(previous));
+          add(restored.value, result.value.displayName, activate);
+          return live;
+        } catch {
+          issue('Не удалось восстановить черновик');
+          return false;
+        } finally {
+          recovering = null;
+          publish({ opening: false });
+        }
+      });
+      publish({ opening: true, errors: Object.freeze([]) });
+      return recovering;
+    },
     async close(id) {
       if (!live || snapshot.ending || closingIntent) return;
       closingIntent = Promise.resolve()
@@ -338,6 +371,7 @@ export function createWorkspaceApplication(
       publish({ ending: true });
       try {
         await opening;
+        await recovering;
         await Promise.all([...saves.values()]);
         for (const tab of [...snapshot.tabs]) if (!(await closeOne(tab.id))) return false;
         return live && snapshot.tabs.length === 0;

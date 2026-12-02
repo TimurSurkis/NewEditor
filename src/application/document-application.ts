@@ -23,6 +23,8 @@ import type {
   ApplicationOptions,
   CommandError,
   CommandReply,
+  ConflictState,
+  DraftRecovery,
   DocumentApplication,
   SaveAttempt,
   SessionView,
@@ -126,6 +128,49 @@ class Application implements DocumentApplication {
       });
     this.opening.set(resource, promise);
     return promise;
+  }
+
+  restoreDraft({ draft, file }: DraftRecovery): Result<SessionId, PortError> {
+    const id = draft.key.sessionId;
+    const current = file?.ok ? file.value : null;
+    const identityChanged =
+      current !== null &&
+      (current.documentId !== draft.key.documentId ||
+        current.format !== draft.format ||
+        !sameRef(draft.location, current.ref));
+    const location = file && !identityChanged ? draft.location : null;
+    if (
+      this.sessions.has(id) ||
+      (location &&
+        (this.locations.has(key(location)) ||
+          this.opening.has(key(location)) ||
+          this.reservations.has(key(location))))
+    )
+      return {
+        ok: false,
+        error: error('busy', 'Документ уже открыт или открывается. Закройте его и повторите.'),
+      };
+    const observed = identityChanged ? null : current;
+    const saved = observed && equalSnapshots(observed.snapshot, draft.snapshot) ? observed : null;
+    const unchanged = observed?.storageRevision === draft.baseStorageRevision;
+    const conflict: ConflictState =
+      !draft.location || saved || unchanged
+        ? { kind: 'none' }
+        : file?.ok === false && file.error.code === 'not-found'
+          ? { kind: 'deleted' }
+          : { kind: 'changed', observed };
+    const edit = createEditState(draft.key.documentId, draft.format, draft.snapshot, location);
+    return ok(
+      this.add(
+        { ...edit, stateRevision: draft.stateRevision },
+        saved?.storageRevision ?? (location ? draft.baseStorageRevision : null),
+        {
+          draft,
+          conflict,
+          baseline: saved?.snapshot ?? draft.baseline,
+        },
+      ),
+    );
   }
 
   apply(id: SessionId, transaction: EditTransaction): Result<CommandReply, CommandError> {
@@ -380,18 +425,24 @@ class Application implements DocumentApplication {
     return ok({ closed: true });
   }
 
-  private add(edit: EditState, storageRevision: string | null): SessionId {
-    const id = this.options.newId('session');
+  private add(
+    edit: EditState,
+    storageRevision: string | null,
+    recovery?: Pick<SessionView, 'baseline' | 'conflict'> & { readonly draft: DraftRecord },
+  ): SessionId {
+    const id = recovery?.draft.key.sessionId ?? this.options.newId('session');
     if (!id || this.sessions.has(id))
       throw new TypeError('Генератор должен выдавать уникальный SessionId');
+    const snapshot = snapshotOf(edit);
+    const baseline = recovery?.baseline ?? snapshot;
     const view: SessionView = copyFrozen({
       sessionId: id,
       edit,
-      baseline: snapshotOf(edit),
+      baseline,
       storageRevision,
-      isDirty: false,
+      isDirty: !equalSnapshots(snapshot, baseline),
       save: { kind: 'idle' },
-      conflict: { kind: 'none' },
+      conflict: recovery?.conflict ?? { kind: 'none' },
       canUndo: false,
       canRedo: false,
       draftError: null,
@@ -401,7 +452,7 @@ class Application implements DocumentApplication {
       selection: { anchor: 0, head: 0 },
       history: new EditHistory(),
       listeners: new Set(),
-      draft: this.draftRecord(view, edit, view.baseline, storageRevision),
+      draft: recovery ? copyFrozen(recovery.draft) : this.draftRecord(view, edit),
       draftSequence: 0,
       clearedThrough: -1,
       closing: false,

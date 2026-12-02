@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { basename } from 'node:path';
 import { copyFrozen } from '../../../../core';
 import type { Result, StorageRef } from '../../../../core';
 import type {
@@ -37,8 +38,19 @@ export interface LocalClient extends StorageServices {
   readonly events: ResourceEvents;
   readonly assets: AssetStore;
   recoverDraft(key: DraftKey): Promise<Result<void, PortError>>;
+  listDraftRecovery(): Promise<Result<readonly DraftRecoveryChoice[], PortError>>;
+  claimDraftRecovery(
+    key: DraftKey,
+    revision: number,
+  ): Promise<Result<{ readonly draft: DraftRecord; readonly file: StorageRef | null }, PortError>>;
   refreshResources(): Promise<void>;
   close(): void;
+}
+
+interface DraftRecoveryChoice {
+  readonly key: DraftKey;
+  readonly stateRevision: number;
+  readonly displayName: string;
 }
 
 export interface LocalServices {
@@ -202,6 +214,7 @@ export function createLocalServices(
       let active = true;
       const granted = new Set<string>();
       const draftGrants = new Map<string, { key: DraftKey; location: StorageRef | null }>();
+      const recovering = new Set<string>();
       const knownRevisions = new Map<string, string>();
       const watchStops = new Set<() => void>();
       const denied = () => localFailure('permission-denied', 'Ресурс не выдан этому владельцу');
@@ -225,6 +238,19 @@ export function createLocalServices(
         draftOwners.set(serialized, owner);
         draftGrants.set(serialized, { key, location: null });
         return { ok: true, value: undefined };
+      };
+      const claimRecovery = (key: DraftKey, expected?: number): Result<DraftRecord, PortError> => {
+        const serialized = draftKey(key);
+        const holder = draftOwners.get(serialized);
+        if (holder && (holder !== owner || (expected !== undefined && !recovering.has(serialized))))
+          return localFailure('busy', 'Черновик используется другой сессией');
+        const record = draftRepository.read(key);
+        if (!record) return localFailure('not-found', 'Черновик не найден');
+        if (expected !== undefined && record.stateRevision !== expected)
+          return localFailure('busy', 'Черновик изменился. Обновите список.', true);
+        draftOwners.set(serialized, owner);
+        draftGrants.set(serialized, { key, location: record.location });
+        return { ok: true, value: record };
       };
       const resource = (id: string): Result<ResourceRecord, PortError> => {
         if (!authorized(id)) return denied();
@@ -323,15 +349,54 @@ export function createLocalServices(
           if (!initialized.ok) return initialized;
           if (!active) return denied();
           try {
-            const serialized = draftKey(key),
-              holder = draftOwners.get(serialized);
-            if (holder && holder !== owner)
-              return localFailure('busy', 'Черновик используется другой сессией');
-            const record = draftRepository.read(key);
-            if (!record) return localFailure('not-found', 'Черновик не найден');
-            draftOwners.set(serialized, owner);
-            draftGrants.set(serialized, { key, location: record.location });
-            return { ok: true, value: undefined };
+            const claimed = claimRecovery(key);
+            return claimed.ok ? { ok: true, value: undefined } : claimed;
+          } catch (error) {
+            return databaseFailure(error);
+          }
+        },
+        async listDraftRecovery() {
+          const initialized = await ready;
+          if (!initialized.ok) return initialized;
+          if (!active) return denied();
+          try {
+            const choices = draftRepository.list().flatMap((record) => {
+              const serialized = draftKey(record.key);
+              if (draftOwners.has(serialized) && !recovering.has(serialized)) return [];
+              const resource = record.location && repository.get(record.location.resourceId);
+              return [
+                {
+                  key: record.key,
+                  stateRevision: record.stateRevision,
+                  displayName: resource
+                    ? basename(resource.canonicalPath)
+                    : `Без имени.${record.format === 'txt' ? 'txt' : 'md'}`,
+                },
+              ];
+            });
+            return { ok: true, value: choices };
+          } catch (error) {
+            return databaseFailure(error);
+          }
+        },
+        async claimDraftRecovery(key, revision) {
+          const initialized = await ready;
+          if (!initialized.ok) return initialized;
+          if (!active) return denied();
+          try {
+            const claimed = claimRecovery(key, revision);
+            if (!claimed.ok) return claimed;
+            recovering.add(draftKey(key));
+            const draft = claimed.value;
+            const resource = draft.location && repository.get(draft.location.resourceId);
+            const file =
+              resource &&
+              resource.documentId === draft.key.documentId &&
+              resource.format === draft.format
+                ? draft.location
+                : null;
+            if (file) granted.add(file.resourceId);
+            return { ok: true, value: { draft, file } };
           } catch (error) {
             return databaseFailure(error);
           }
@@ -363,8 +428,10 @@ export function createLocalServices(
               const claimed = claimDraft(draft.key);
               if (!claimed.ok) return claimed;
               const result = draftRepository.put(draft);
-              if (result.ok && result.value.accepted)
+              if (result.ok && result.value.accepted) {
                 draftGrants.set(draftKey(draft.key), { key: draft.key, location: draft.location });
+                recovering.delete(draftKey(draft.key));
+              }
               return result;
             } catch (error) {
               return databaseFailure(error);

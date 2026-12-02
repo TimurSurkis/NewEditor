@@ -11,8 +11,15 @@
   padding: 12px 24px;
 }
 .workspace-toolbar button,
+.workspace-recovery button,
 .workspace-errors button {
   padding: 6px 12px;
+}
+.workspace-recovery {
+  margin: 0 24px 12px;
+}
+.workspace-recovery li + li {
+  margin-top: 6px;
 }
 .workspace-tabs {
   display: flex;

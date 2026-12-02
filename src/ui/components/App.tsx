@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { Result } from '../../core';
 import styles from './App.module.css';
-import type { DocumentApplication, HistoryBrowser, WorkspaceApplication } from '../../application';
+import type {
+  DocumentApplication,
+  DraftRecoveryBrowser,
+  HistoryBrowser,
+  WorkspaceApplication,
+} from '../../application';
 import { MarkdownPrototype } from './MarkdownPrototype';
 import { Workspace } from './Workspace';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
@@ -19,12 +24,14 @@ export function App({
   workspace,
   editor,
   history,
+  recovery,
 }: {
   readonly diagnostics: Diagnostics;
   readonly application: DocumentApplication;
   readonly workspace: WorkspaceApplication;
   readonly editor: WorkspaceEditor;
   readonly history: HistoryBrowser;
+  readonly recovery: DraftRecoveryBrowser;
 }) {
   const [prototype, setPrototype] = useState(false);
   const [status, setStatus] = useState('Проверка приложения…');
@@ -87,7 +94,7 @@ export function App({
       {prototype ? (
         <MarkdownPrototype application={application} />
       ) : (
-        <Workspace workspace={workspace} editor={editor} history={history} />
+        <Workspace workspace={workspace} editor={editor} history={history} recovery={recovery} />
       )}
       <footer className={styles.status} role={failed ? 'alert' : 'status'}>
         {status}

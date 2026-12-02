@@ -2,11 +2,12 @@ import { test, expect, _electron as electron } from '@playwright/test';
 import { mkdtemp, mkdir, readFile, writeFile, rm, chmod } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { Buffer } from 'node:buffer';
+import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-async function fixture() {
-  const folder = await mkdtemp(join(tmpdir(), 'neweditor-saving-')),
+async function fixture(profile) {
+  const folder = profile ?? (await mkdtemp(join(tmpdir(), 'neweditor-saving-'))),
     executablePath = process.env.NEWEDITOR_EXECUTABLE;
   const env = {
     ...process.env,
@@ -68,8 +69,132 @@ async function fixture() {
     await app.close().catch(() => {});
     await rm(folder, { recursive: true, force: true });
   };
-  return { folder, app, page, configure, content, append, cleanup };
+  const drafts = () =>
+    app.evaluate(({ app }) => {
+      const require = process
+        .getBuiltinModule('module')
+        .createRequire(`${app.getAppPath()}/package.json`);
+      const Database = require('better-sqlite3');
+      const db = new Database(
+        process.getBuiltinModule('path').join(app.getPath('userData'), 'service.sqlite'),
+        { readonly: true },
+      );
+      try {
+        return db
+          .prepare('SELECT record_json FROM draft_records')
+          .all()
+          .map(({ record_json }) => JSON.parse(record_json).record.snapshot.text);
+      } finally {
+        db.close();
+      }
+    });
+  const crash = async () => {
+    const process = app.process();
+    const exited = once(process, 'exit');
+    process.kill('SIGKILL');
+    await exited;
+    await app.close().catch(() => {});
+  };
+  return { folder, app, page, configure, content, append, cleanup, drafts, crash };
 }
+
+test('P7.3: новый Markdown восстанавливается после повторных сбоев, включая правку и BOM', async () => {
+  let f = await fixture();
+  try {
+    const target = join(f.folder, 'recovered.md');
+    const openDraft = async () => {
+      const panel = f.page.getByRole('region', { name: 'Восстановление черновиков' });
+      await expect(panel).toContainText('Без имени.md');
+      await panel.getByRole('button', { name: 'Восстановить черновик' }).click();
+      await expect(f.page.getByLabel('UTF-8 BOM')).toBeChecked();
+      await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    };
+    await f.page.getByRole('button', { name: 'Новый Markdown' }).click();
+    await f.append('# Черновик');
+    await f.page.getByLabel('UTF-8 BOM').check();
+    await expect.poll(f.drafts).toEqual(['# Черновик']);
+    await f.crash();
+    f = await fixture(f.folder);
+    await openDraft();
+    await expect(f.content()).toHaveText('# Черновик');
+    await f.crash();
+    f = await fixture(f.folder);
+    await openDraft();
+    await expect(f.content()).toHaveText('# Черновик');
+    await f.append('!');
+    await expect.poll(f.drafts).toEqual(['# Черновик!']);
+    await f.crash();
+    f = await fixture(f.folder);
+    await openDraft();
+    await expect(f.content()).toHaveText('# Черновик!');
+    expect(existsSync(target)).toBe(false);
+    await f.configure({ savePaths: [target] });
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(target, 'utf8')).toBe('\uFEFF# Черновик!');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P7.3: файловые черновики проверяют неизменный, изменённый и удалённый исходник', async () => {
+  let f = await fixture();
+  try {
+    const names = ['same.txt', 'changed.txt', 'deleted.txt'];
+    const paths = names.map((name) => join(f.folder, name));
+    for (const [index, path] of paths.entries()) {
+      await writeFile(path, 'База\r\n');
+      await f.configure({ openPaths: [path] });
+      await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+      await expect(f.page.getByRole('tab', { name: names[index], exact: true })).toBeVisible();
+      await f.append(names[index]);
+    }
+    await expect
+      .poll(async () => (await f.drafts()).sort())
+      .toEqual(names.map((name) => 'База\r\n' + name).sort());
+    for (const path of paths) expect(await readFile(path, 'utf8')).toBe('База\r\n');
+    await f.crash();
+    await writeFile(paths[1], 'Внешняя правка');
+    await rm(paths[2]);
+    f = await fixture(f.folder);
+    const panel = f.page.getByRole('region', { name: 'Восстановление черновиков' });
+    const restore = async (name) =>
+      panel.getByRole('listitem').filter({ hasText: name }).getByRole('button').click();
+    await f.configure({ openPaths: [paths[0]] });
+    await f.page.getByRole('button', { name: 'Открыть…', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    await restore(names[0]);
+    await expect(
+      f.page.getByText('Документ уже открыт или открывается.', { exact: false }),
+    ).toBeVisible();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    await f.page.getByRole('button', { name: `Закрыть ${names[0]}` }).click();
+    await expect(f.page.getByRole('tab', { name: names[0] })).toHaveCount(0);
+    await restore(names[0]);
+    await expect(f.page.getByTestId('save-state')).toHaveText('Есть несохранённые изменения');
+    expect(await readFile(paths[0], 'utf8')).toBe('База\r\n');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(paths[0], 'utf8')).toBe('База\r\nsame.txt');
+    await restore(names[1]);
+    await expect(f.page.getByLabel('Внешний файл')).toHaveText('Внешняя правка');
+    await expect(f.page.getByLabel('Рабочая копия')).toHaveText('База\r\nchanged.txt');
+    await f.page.getByRole('button', { name: 'Сохранить', exact: true }).click();
+    expect(await readFile(paths[1], 'utf8')).toBe('Внешняя правка');
+    const copy = join(f.folder, 'copy.txt');
+    await f.configure({ savePaths: [copy] });
+    await f.page.getByRole('button', { name: 'Сохранить копию…', exact: true }).click();
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(copy, 'utf8')).toBe('База\r\nchanged.txt');
+    expect(await readFile(paths[1], 'utf8')).toBe('Внешняя правка');
+    await restore(names[2]);
+    await expect(f.page.getByRole('heading', { name: /Файл удалён/ })).toBeVisible();
+    await expect(f.page.getByLabel('Рабочая копия')).toHaveText('База\r\ndeleted.txt');
+    expect(existsSync(paths[2])).toBe(false);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 test('P7.1: новый документ и Save As показывают историю текущего ресурса', async () => {
   const f = await fixture();

@@ -1,18 +1,21 @@
 import { useState, useSyncExternalStore } from 'react';
-import type { HistoryBrowser, WorkspaceApplication } from '../../application';
+import type { DraftRecoveryBrowser, HistoryBrowser, WorkspaceApplication } from '../../application';
 import './Workspace.css';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { SourcePanel } from './SourcePanel';
 import { VersionHistory } from './VersionHistory';
+import { DraftRecoveryPanel } from './DraftRecoveryPanel';
 
 export function Workspace({
   workspace,
   editor,
   history,
+  recovery,
 }: {
   readonly workspace: WorkspaceApplication;
   readonly editor: WorkspaceEditor;
   readonly history: HistoryBrowser;
+  readonly recovery: DraftRecoveryBrowser;
 }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const state = useSyncExternalStore(workspace.subscribe, workspace.getSnapshot);
@@ -108,6 +111,11 @@ export function Workspace({
         )}
       </div>
       {state.transitioning && <p role="status">Ожидание подтверждения ввода…</p>}
+      <DraftRecoveryPanel
+        recovery={recovery}
+        workspace={workspace}
+        disabled={state.opening || state.transitioning || state.ending}
+      />
       {state.errors.length > 0 && (
         <section role="alert" className="workspace-errors">
           <ul>

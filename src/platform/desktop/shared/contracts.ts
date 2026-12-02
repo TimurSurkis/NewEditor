@@ -13,6 +13,7 @@ import type {
 } from '../../../ports';
 import type {
   CloseDecision,
+  DraftRecoveryBrowser,
   OpenDialogResult,
   SaveDialogRequest,
   SaveDialogResult,
@@ -44,6 +45,8 @@ export interface DesktopApi {
   listHistory(ref: StorageRef): Promise<Result<readonly VersionSummary[], PortError>>;
   readHistory(ref: StorageRef, versionId: string): Promise<Result<DocumentSnapshot, PortError>>;
   putDraft(draft: DraftRecord): Promise<Result<{ readonly accepted: boolean }, PortError>>;
+  listDraftRecovery(): ReturnType<DraftRecoveryBrowser['list']>;
+  readDraftRecovery(id: string): ReturnType<DraftRecoveryBrowser['read']>;
   removeDraft(key: DraftKey, through: number): Promise<Result<null, PortError>>;
   pickSave(input: SaveDialogRequest): Promise<Result<SaveDialogResult | null, PortError>>;
   saveDocument(input: SaveRequest): Promise<SaveResult>;
@@ -107,6 +110,14 @@ export interface DesktopIpcMap {
     readonly request: DraftRecord;
     readonly response: Result<{ readonly accepted: boolean }, PortError>;
   };
+  'draft:recovery-list': {
+    readonly request: null;
+    readonly response: Awaited<ReturnType<DraftRecoveryBrowser['list']>>;
+  };
+  'draft:recovery-read': {
+    readonly request: { readonly id: string };
+    readonly response: Awaited<ReturnType<DraftRecoveryBrowser['read']>>;
+  };
   'draft:remove': {
     readonly request: { readonly key: DraftKey; readonly through: number };
     readonly response: Result<null, PortError>;
@@ -149,6 +160,8 @@ export const channels = {
   listHistory: 'history:list',
   readHistory: 'history:read',
   putDraft: 'draft:put',
+  listDraftRecovery: 'draft:recovery-list',
+  readDraftRecovery: 'draft:recovery-read',
   removeDraft: 'draft:remove',
   pickSave: 'dialog:save',
   saveDocument: 'document:save',

@@ -309,6 +309,8 @@ async function createWindow(): Promise<void> {
         if (channel === channels.reconcileOperation) return files.reconcileOperation(input);
         if (channel === channels.confirmClose) return files.confirmClose(input);
         if (channel === channels.putDraft) return files.putDraft(input);
+        if (channel === channels.listDraftRecovery) return files.listDraftRecovery(input);
+        if (channel === channels.readDraftRecovery) return files.readDraftRecovery(input);
         return files.removeDraft(input);
       })();
       pending.add(task);

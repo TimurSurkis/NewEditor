@@ -12,6 +12,7 @@ import type {
   StorageRef,
 } from '../core';
 import type {
+  DraftRecord,
   LoadedDocument,
   PortError,
   SaveReceipt,
@@ -63,9 +64,21 @@ export interface HistoryBrowser {
   ): Promise<Result<readonly { readonly id: string; readonly savedAt: number }[], PortError>>;
   read(ref: StorageRef, versionId: string): Promise<Result<DocumentSnapshot, PortError>>;
 }
+export interface DraftRecovery {
+  readonly draft: DraftRecord;
+  readonly displayName: string;
+  readonly file: Result<LoadedDocument, PortError> | null;
+}
+export interface DraftRecoveryBrowser {
+  list(): Promise<
+    Result<readonly { readonly id: string; readonly displayName: string }[], PortError>
+  >;
+  read(id: string): Promise<Result<DraftRecovery, PortError>>;
+}
 export interface DocumentApplication {
   create(format: DocumentFormat): SessionId;
   open(ref: import('../core').StorageRef): Promise<Result<SessionId, PortError>>;
+  restoreDraft(recovery: DraftRecovery): Result<SessionId, PortError>;
   getSnapshot(sessionId: SessionId): SessionView | undefined;
   subscribe(sessionId: SessionId, listener: () => void): () => void;
   apply(sessionId: SessionId, transaction: EditTransaction): Result<CommandReply, CommandError>;

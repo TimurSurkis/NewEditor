@@ -455,6 +455,40 @@ describe('сохранение и конкурентные операции DM-0
 });
 
 describe('черновики, перечитывание и закрытие DM-09/DM-11/DM-12', () => {
+  it('восстановление уже записанного снимка принимает доказанную базу и продолжает ревизию', async () => {
+    const { app, storage, seed } = setup();
+    const saved = snapshot('Записано до сбоя\r\n');
+    const ref = seed('file', saved);
+    const file = await storage.documents.load(ref, null);
+    const current = value(file);
+    const draft = {
+      key: { documentId: current.documentId, sessionId: 'old-session' },
+      format: current.format,
+      location: ref,
+      snapshot: saved,
+      baseline: snapshot('До сохранения'),
+      baseStorageRevision: 'old',
+      stateRevision: 7,
+    };
+    const id = value(app.restoreDraft({ draft, displayName: 'file.txt', file }));
+    expect(id).toBe(draft.key.sessionId);
+    expect(app.getSnapshot(id)).toMatchObject({
+      isDirty: false,
+      canUndo: false,
+      baseline: saved,
+      storageRevision: current.storageRevision,
+      conflict: { kind: 'none' },
+    });
+    append(app, id, '!');
+    await app.flushDraft(id);
+    expect(value(await storage.drafts.list())[0]).toMatchObject({
+      key: draft.key,
+      stateRevision: 8,
+      baseline: saved,
+      baseStorageRevision: current.storageRevision,
+    });
+  });
+
   it('ошибка очистки черновика не меняет успех файла; закрытие при ошибке остаётся открытым', async () => {
     const { app, storage } = setup();
     const id = app.create('txt');

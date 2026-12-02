@@ -116,6 +116,47 @@ test('draft IPC: поздние put не перезаписывают новые
   assert.deepEqual(value(await f.client.drafts.list()), []);
 });
 
+test('draft recovery IPC: выбор привязан к окну и прочитанной ревизии', async (t) => {
+  const f = await fixture(t);
+  const ref = value(await f.client.registerPath(f.path, 'open'));
+  const loaded = value(await f.client.documents.load(ref, null));
+  const draft = {
+    key: { documentId: loaded.documentId, sessionId: 'old-session' },
+    format: loaded.format,
+    location: ref,
+    snapshot: { ...loaded.snapshot, text: 'Черновик' },
+    baseline: loaded.snapshot,
+    baseStorageRevision: loaded.storageRevision,
+    stateRevision: 1,
+  };
+  value(await f.client.drafts.put(draft));
+  const viewer = createFileIpc(f.services.createClient({}), async () => null);
+  assert.deepEqual(value(await viewer.listDraftRecovery(null)), []);
+  f.client.close();
+
+  const [choice] = value(await viewer.listDraftRecovery(null));
+  assert.ok(choice);
+  assert.deepEqual(Object.keys(choice).sort(), ['displayName', 'id']);
+  const otherClient = f.services.createClient({});
+  const other = createFileIpc(otherClient, async () => null);
+  assert.equal((await other.readDraftRecovery({ id: choice.id })).ok, false);
+  const [otherChoice] = value(await other.listDraftRecovery(null));
+  assert.ok(otherChoice);
+  assert.equal((await other.readDraftRecovery({ id: otherChoice.id, ref })).ok, false);
+  assert.deepEqual(value(await other.readDraftRecovery({ id: otherChoice.id })).file, {
+    ok: true,
+    value: loaded,
+  });
+  assert.equal((await viewer.readDraftRecovery({ id: choice.id })).ok, false);
+  value(await otherClient.drafts.put({ ...draft, stateRevision: 2 }));
+  other.close();
+  assert.equal((await viewer.readDraftRecovery({ id: choice.id })).ok, false);
+  const [latest] = value(await viewer.listDraftRecovery(null));
+  assert.ok(latest);
+  assert.notEqual(latest.id, choice.id);
+  assert.equal(value(await viewer.readDraftRecovery({ id: latest.id })).draft.stateRevision, 2);
+});
+
 test('asset IPC: проверенные байты, относительный адрес, уникальная запись и изоляция owner', async (t) => {
   const f = await fixture(t);
   const document = join(f.folder, 'Док # %.md');

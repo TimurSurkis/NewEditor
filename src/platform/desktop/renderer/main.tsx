@@ -24,6 +24,10 @@ const history = {
   read: (ref: import('../../../core').StorageRef, id: string) =>
     storage.history.read(ref, id, null),
 };
+const recovery = {
+  list: () => window.desktop.listDraftRecovery(),
+  read: (id: string) => window.desktop.readDraftRecovery(id),
+};
 const documents = createDocumentApplication({
   storage,
   newId: () => crypto.randomUUID(),
@@ -137,6 +141,7 @@ createRoot(root).render(
       workspace={workspace}
       editor={editor}
       history={history}
+      recovery={recovery}
     />
   </StrictMode>,
 );

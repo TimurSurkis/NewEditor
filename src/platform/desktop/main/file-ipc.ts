@@ -4,12 +4,14 @@ import { classifyMarkdownUrl } from '../../../formats';
 import type { DocumentSnapshot, Result, StorageRef } from '../../../core';
 import type {
   CloseDecision,
+  DraftRecoveryBrowser,
   OpenDialogResult,
   SaveDialogRequest,
   SaveDialogResult,
 } from '../../../application';
 import type {
   AssetPayload,
+  DraftKey,
   LoadedDocument,
   OperationStatus,
   PortError,
@@ -18,7 +20,7 @@ import type {
 } from '../../../ports';
 import type { LocalClient } from './persistence/local-services';
 import { fields, nonempty, parseSaveRequest, requestHash } from './persistence/save-data';
-import { draftRevision, parseDraftKey, parseDraftRecord } from './persistence/draft-data';
+import { draftKey, draftRevision, parseDraftKey, parseDraftRecord } from './persistence/draft-data';
 import { localFailure } from './persistence/errors';
 import { resolveLocalPath } from './persistence/path-registry';
 import { createFileProbe } from './persistence/file-reader';
@@ -68,6 +70,14 @@ export function createFileIpc(
   const watches = new Map<string, { stop: (() => void) | null }>();
   const selections = new Map<string, { selectionId: string; expectedRevision: string | null }>();
   const claimedSelections = new Map<string, { selectionId: string; hash: string }>();
+  const draftChoices = new Map<
+    string,
+    {
+      readonly key: DraftKey;
+      readonly stateRevision: number;
+      readonly displayName: string;
+    }
+  >();
   const subscriptionId = (input: unknown) => {
     const id = nonempty(input);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id))
@@ -473,6 +483,42 @@ export function createFileIpc(
       const parsed = parseDraftRecord(input);
       return parsed.ok ? client.drafts.put(parsed.value) : parsed;
     },
+    async listDraftRecovery(input: unknown): ReturnType<DraftRecoveryBrowser['list']> {
+      if (!active) return denied();
+      if (input !== null) return localFailure('invalid-input', 'Ожидается пустой запрос');
+      const choices = await client.listDraftRecovery();
+      if (!active) return denied();
+      if (!choices.ok) return choices;
+      const previous = new Map(
+        [...draftChoices].map(([id, choice]) => [draftKey(choice.key), { id, choice }]),
+      );
+      draftChoices.clear();
+      const summaries = choices.value.map((choice) => {
+        const old = previous.get(draftKey(choice.key));
+        const id = old?.choice.stateRevision === choice.stateRevision ? old.id : randomUUID();
+        draftChoices.set(id, choice);
+        return { id, displayName: choice.displayName };
+      });
+      return { ok: true, value: summaries };
+    },
+    async readDraftRecovery(input: unknown): ReturnType<DraftRecoveryBrowser['read']> {
+      if (!active) return denied();
+      let id: string;
+      try {
+        id = nonempty(fields(input, ['id'])['id']);
+      } catch {
+        return localFailure('invalid-input', 'Некорректный выбор черновика');
+      }
+      const choice = draftChoices.get(id);
+      if (!choice) return localFailure('not-found', 'Черновик не выбран из списка');
+      const claimed = await client.claimDraftRecovery(choice.key, choice.stateRevision);
+      if (!active) return denied();
+      if (!claimed.ok) return claimed;
+      const { draft, file } = claimed.value;
+      const loaded = file ? await client.documents.load(file, null) : null;
+      if (!active) return denied();
+      return { ok: true, value: { draft, file: loaded, displayName: choice.displayName } };
+    },
     async removeDraft(input: unknown): Promise<Result<null, PortError>> {
       if (!active) return denied();
       try {
@@ -488,6 +534,7 @@ export function createFileIpc(
     close() {
       selections.clear();
       claimedSelections.clear();
+      draftChoices.clear();
       active = false;
       for (const entry of watches.values()) entry.stop?.();
       watches.clear();

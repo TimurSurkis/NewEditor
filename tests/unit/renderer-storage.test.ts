@@ -34,6 +34,11 @@ it('renderer передаёт операции и историю через фи
       value: { text: 'A\r\n', fileMetadata: { encoding: 'utf-8' as const, bom: false } },
     })),
     putDraft: vi.fn(async () => ({ ok: true as const, value: { accepted: true } })),
+    listDraftRecovery: vi.fn(async () => ({ ok: true as const, value: [] })),
+    readDraftRecovery: vi.fn(async () => ({
+      ok: false as const,
+      error: { code: 'not-found' as const, message: 'missing', retryable: false },
+    })),
     removeDraft: vi.fn(async () => ({ ok: true as const, value: null })),
     async pickSave() {
       return { ok: true, value: null };

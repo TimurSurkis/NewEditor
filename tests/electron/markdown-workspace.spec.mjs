@@ -2014,6 +2014,43 @@ test('P6.2 containers: Backspace/Delete соединяют пункты, отк�
   }
 });
 
+test('Visual: Блок → Заголовок работает в новом документе и после Enter', async () => {
+  const f = await fixture('Начало\r\n\r\nКонец\r\n');
+  try {
+    await f.mode(true);
+    const level = f.page.getByRole('combobox', { name: 'Стиль блока Markdown' });
+    const editor = await visualSelection(f, 'Начало', 'end');
+    await editor.press('Enter');
+    await level.selectOption('2');
+    await expect(editor.locator('h2')).toHaveText('');
+    await expect(editor).toBeFocused();
+    await f.page.keyboard.insertText('Раздел');
+    await expect(editor.locator('h2')).toHaveText('Раздел');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe('Начало\r\n\r\n## Раздел\r\n\r\nКонец\r\n');
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await expect(editor.locator('h2')).toHaveText('');
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await expect(editor.locator('h2')).toHaveCount(0);
+    await expect(editor.locator('p')).toHaveText(['Начало', '', 'Конец']);
+
+    await createDocument(f.page, 'Markdown');
+    await f.mode(true);
+    await level.selectOption('3');
+    await expect(editor.locator('h3')).toHaveText('');
+    await f.page.keyboard.insertText('Новый заголовок');
+    await expect(editor.locator('h3')).toHaveText('Новый заголовок');
+    await f.mode(false);
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText(
+      '### Новый заголовок',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('Visual: Backspace снимает пустой абзац после Enter и не мешает печатать у края документа', async () => {
   const f = await fixture('# Title\r\n\r\nalpha');
   try {

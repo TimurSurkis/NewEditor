@@ -110,6 +110,18 @@ it('пустой ATX меняет уровень без добавления в�
   expect(apply('###\n', '', { kind: 'heading', level: 0 }).text).toBe('\n');
 });
 
+it('пустая строка принимает ATX, но пустота внутри блока кода остаётся защищённой', () => {
+  const text = 'До\r\n\r\n\r\n\r\nПосле';
+  const at = 'До\r\n\r\n'.length;
+  const create = { kind: 'heading', level: 2 } as const;
+  const plan = value(planBasicMarkdown(parseMarkdown(text), { anchor: at, head: at }, create));
+  expect(plan.body.changes).toEqual([{ from: at, to: at, insert: '## ' }]);
+  expect(plan.selection).toEqual({ anchor: at + 3, head: at + 3 });
+  expect(
+    planBasicMarkdown(parseMarkdown('```\n\n```'), { anchor: 4, head: 4 }, create),
+  ).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+});
+
 it('коллизия delimiter-run отклоняется вместо успешной команды с неработающим стилем', () => {
   for (const [text, style] of [
     ['a~', 'strike'],

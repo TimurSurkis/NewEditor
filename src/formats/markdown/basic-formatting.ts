@@ -112,6 +112,31 @@ export function planBasicMarkdown(
   const block = all
     .filter((node) => ['paragraph', 'heading', 'tableCell'].includes(node.type) && contains(node))
     .at(-1);
+  if (!block && action.kind === 'heading' && from === to) {
+    const atLineStart =
+      from === 0 || text[from - 1] === '\n' || (text[from - 1] === '\r' && text[from] !== '\n');
+    if (!atLineStart || !/^[ \t]*(?:\r\n|\r|\n|$)/.test(text.slice(from))) return rejected();
+    if (action.level === 0) return { ok: true, value: { body: { changes: [] }, selection } };
+
+    const insert = `${'#'.repeat(action.level)} `;
+    const preview = parseMarkdown(text.slice(0, from) + insert + text.slice(from));
+    const index = preview.tree.children.findIndex((node) => sourceRange(node).from === from);
+    const heading = preview.tree.children[index];
+    if (heading?.type !== 'heading' || heading.depth !== action.level || heading.children.length)
+      return rejected();
+    const neighbors = preview.tree.children.filter((_, position) => position !== index);
+    const shape = (nodes: typeof neighbors) =>
+      JSON.stringify(nodes, (key, value: unknown) => (key === 'position' ? undefined : value));
+    if (shape(neighbors) !== shape(parsed.tree.children)) return rejected();
+    const caret = sourceRange(heading).to;
+    return {
+      ok: true,
+      value: {
+        body: { changes: [{ from, to, insert }] },
+        selection: { anchor: caret, head: caret },
+      },
+    };
+  }
   if (!block && from !== to) {
     if (action.kind === 'inline' && action.style === 'code') return rejected();
     const blocks = all.filter(

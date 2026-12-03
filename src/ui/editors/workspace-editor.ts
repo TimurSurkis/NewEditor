@@ -563,9 +563,12 @@ export class WorkspaceEditor {
         entry.view.matchCase,
       );
     }
-    const selection = boundedSelection(session.edit.document.text, entry.view.selection),
+    const text = session.edit.document.text,
+      selection = boundedSelection(text, entry.view.selection),
       from = Math.min(selection.anchor, selection.head),
       to = Math.max(selection.anchor, selection.head);
+    let markerEnd = from;
+    while (markerEnd > 0 && /[ \t]/.test(text[markerEnd - 1]!)) markerEnd--;
     const toolbar =
       entry.parsed?.text === session.edit.document.text &&
       entry.parsed.sourceRevision === session.edit.document.sourceRevision
@@ -573,11 +576,15 @@ export class WorkspaceEditor {
             ...entry.parsed,
             tree: {
               ...entry.parsed.tree,
-              children: entry.parsed.tree.children.filter((node) =>
-                from === to
-                  ? sourceRange(node).from <= from && sourceRange(node).to >= from
-                  : sourceRange(node).from < to && sourceRange(node).to > from,
-              ),
+              children: entry.parsed.tree.children.filter((node) => {
+                const range = sourceRange(node);
+                if (from !== to) return range.from < to && range.to > from;
+                return (
+                  range.from <= from &&
+                  (range.to >= from ||
+                    ((node.type === 'list' || node.type === 'blockquote') && range.to >= markerEnd))
+                );
+              }),
             },
           }
         : null;

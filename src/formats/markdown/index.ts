@@ -1,6 +1,7 @@
 export {
   parseMarkdown,
   sourceRange,
+  trailingTextSpace,
   descendants,
   markdownAction,
   imageAltRange,

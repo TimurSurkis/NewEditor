@@ -7,6 +7,7 @@ import {
   mapText,
   parseMarkdown,
   sourceRange,
+  trailingTextSpace,
   sourceToText,
   tableCellRange,
   codeSourceMap,
@@ -277,22 +278,24 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
     });
     return visible ? [visualSchema.text(visible, marks)] : [];
   }
-  function inline(nodes: readonly Nodes[], at: number, marks: Mark[] = []): PMNode[] {
+  function inline(nodes: readonly Nodes[], at: number, marks: Mark[] = [], tail = ''): PMNode[] {
     const result: PMNode[] = [];
     let position = at;
     for (const node of nodes) {
       const range = sourceRange(node);
       let created: PMNode[];
-      if (node.type === 'text')
+      if (node.type === 'text') {
+        const space = node === nodes.at(-1) ? tail : '';
         created = literal(
-          text.slice(range.from, range.to),
-          node.value,
+          text.slice(range.from, range.to) + space,
+          node.value + space,
           range.from,
           position,
           marks,
           'text',
         ) ?? [opaque(node, position, true)];
-      else if (node.type === 'inlineCode') {
+        if (space && created[0]?.isText) tail = '';
+      } else if (node.type === 'inlineCode') {
         const raw = text.slice(range.from, range.to),
           marker = /^`+/.exec(raw)?.[0].length ?? 0;
         let body = raw.slice(marker, raw.length - marker),
@@ -357,6 +360,8 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
       result.push(...created);
       position += created.reduce((size, child) => size + child.nodeSize, 0);
     }
+    if (tail)
+      result.push(...literal(tail, tail, sourceRange(nodes.at(-1)!).to, position, [], 'text')!);
     return result;
   }
   function blocks(
@@ -395,7 +400,7 @@ export function visualProjection(text: string, revision = 0, cached?: ParsedMark
             : node.type === 'tableCell'
               ? { header: tableHeader, alignment: alignment[result.length] ?? null }
               : null,
-          inline(node.children, position + 1),
+          inline(node.children, position + 1, [], trailingTextSpace(text, node)),
         );
       } else if (
         node.type === 'blockquote' ||

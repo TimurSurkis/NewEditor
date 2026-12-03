@@ -67,6 +67,25 @@ it('списки преобразуются из абзацев и сохран�
     'alpha\r\n\r\n- [ ] beta',
   );
 });
+it('цитата и все виды списков работают с кареткой в абзаце и на пустой строке', () => {
+  const commands = [
+    [{ kind: 'set-quote', enabled: true }, '> '],
+    [{ kind: 'set-list', style: 'bullet' }, '- '],
+    [{ kind: 'set-list', style: 'ordered' }, '1. '],
+    [{ kind: 'set-list', style: 'task' }, '- [ ] '],
+  ] as const;
+  for (const [action, marker] of commands) {
+    expect(run('пример', 3, action).text).toBe(`${marker}пример`);
+    const empty = run('', 0, action);
+    expect(empty.text).toBe(marker);
+    expect(empty.plan.selection.head).toBe(marker.length);
+    const eol = '\r\n';
+    const between = run(`Первый${eol}${eol}Следующий`, `Первый${eol}`.length, action);
+    expect(between.text).toBe(`Первый${eol}${eol}${marker}${eol}${eol}Следующий`);
+    expect(between.plan.selection.head).toBe(`Первый${eol}${eol}${marker}`.length);
+  }
+});
+
 it('indent/outdent с дочерним списком сохраняет структуру и текст', () => {
   const source = '- alpha\n- beta\n  - child\n\nTail.\n';
   const indented = run(source, 'beta', { kind: 'indent-list' });

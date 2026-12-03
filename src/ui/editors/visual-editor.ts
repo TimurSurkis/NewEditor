@@ -635,6 +635,7 @@ class VisualEditor implements EditorInstance {
         item.editable &&
         item.pmFrom <= from &&
         item.pmTo >= to &&
+        (from !== to || (item.from <= selection.anchor && item.to >= selection.anchor)) &&
         item.map?.boundaries[from - item.pmFrom] != null &&
         item.map.boundaries[to - item.pmFrom] != null,
     );

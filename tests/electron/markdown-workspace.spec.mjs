@@ -89,6 +89,154 @@ async function fixture(source, bom = false) {
   return { folder, path, app, page, choose, mode, search, appendVisual, cleanup, original };
 }
 
+test('Visual: четыре пробела перед абзацем создают блок кода по CommonMark', async () => {
+  const f = await fixture('Текст');
+  try {
+    await f.mode(true);
+    const visual = f.page.getByRole('textbox', { name: 'Визуальный редактор' });
+    await visual.locator('p').evaluate((p) => {
+      p.closest('[contenteditable="true"]').focus();
+      window.getSelection().collapse(p.firstChild, 0);
+    });
+    for (let i = 0; i < 4; i++) await f.page.keyboard.press('Space');
+    await expect(visual.locator('pre code')).toHaveText('Текст');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect.poll(() => readFile(f.path, 'utf8')).toBe('    Текст');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const mode of ['Исходник', 'Визуальный']) {
+  test(`${mode}: блочные команды и вставка без выделения в пустом документе`, async () => {
+    const f = await fixture('');
+    try {
+      await f.mode(mode === 'Визуальный');
+      const input = f.page.locator(
+        mode === 'Визуальный'
+          ? '.workspace-visual-editor .ProseMirror'
+          : '.workspace-source-editor .cm-content',
+      );
+      const saveAndClear = async (expected) => {
+        await clickCommand(f.page, 'Файл', 'Сохранить');
+        await expect.poll(() => readFile(f.path, 'utf8')).toBe(expected);
+        await input.press('ControlOrMeta+a');
+        await input.press('Backspace');
+      };
+      for (const [label, marker, menu] of [
+        ['Цитата', '> ', 'Ещё'],
+        ['Список задач', '- [ ] ', 'Ещё'],
+        ['Маркированный список', '- ', null],
+        ['Нумерованный список', '1. ', null],
+      ]) {
+        if (menu) await clickCommand(f.page, menu, label);
+        else await f.page.getByRole('button', { name: label, exact: true }).click();
+        await f.page.keyboard.insertText('Текст');
+        await saveAndClear(`${marker}Текст`);
+      }
+
+      await expect(f.page.getByRole('button', { name: 'Жирный', exact: true })).toBeDisabled();
+      await f.page.getByLabel('Стиль блока Markdown').selectOption('2');
+      await f.page.keyboard.insertText('Заголовок');
+      await saveAndClear('## Заголовок');
+
+      await clickCommand(f.page, 'Ещё', 'Код');
+      await f.page.keyboard.insertText('code');
+      await saveAndClear('```\ncode\n```');
+      await clickCommand(f.page, 'Ещё', 'Разделитель');
+      await saveAndClear('---');
+
+      await clickCommand(f.page, 'Таблица', 'Вставить таблицу…');
+      await f.page.getByRole('button', { name: 'Создать таблицу', exact: true }).click();
+      await saveAndClear('|  |\n| --- |\n|  |');
+
+      const url = 'https://example.test/';
+      for (const [command, label, prefix] of [
+        ['Ссылка…', 'Подпись ссылки', ''],
+        ['Изображение…', 'Alt', '!'],
+      ]) {
+        await clickCommand(f.page, 'Вставка', command);
+        await f.page.getByLabel(label, { exact: true }).fill('Текст');
+        await f.page.getByLabel('Адрес', { exact: true }).fill(url);
+        await f.page.getByRole('button', { name: 'Применить', exact: true }).click();
+        await expect(f.page.getByRole('dialog')).toHaveCount(0);
+        await saveAndClear(`${prefix}[Текст](${url})`);
+      }
+
+      await f.page.keyboard.insertText('Первый');
+      await input.press('Enter');
+      await clickCommand(f.page, 'Ещё', 'Цитата');
+      await f.page.keyboard.insertText('Второй');
+      await saveAndClear('Первый\n\n> Второй');
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('Visual: конечные пробелы двигают каретку и остаются в исходнике', async () => {
+  const f = await fixture('Текст');
+  try {
+    await f.mode(true);
+    const paragraph = f.page.locator('.workspace-visual-editor .ProseMirror p').first();
+    await paragraph.click();
+    await f.page.keyboard.press('End');
+    const caretX = () =>
+      paragraph.evaluate(() => window.getSelection().getRangeAt(0).getBoundingClientRect().x);
+    const expectCaretAtEnd = (text) =>
+      expect
+        .poll(() =>
+          paragraph.evaluate((p) => {
+            const caret = window.getSelection();
+            return { text: p.textContent, offset: caret.focusOffset };
+          }),
+        )
+        .toEqual({ text, offset: text.length });
+
+    const before = await caretX();
+    await f.page.keyboard.press('Space');
+    await f.page.keyboard.press('Space');
+    await expectCaretAtEnd('Текст  ');
+    expect(await caretX()).toBeGreaterThan(before);
+    await expect(f.page.getByText('7 символов', { exact: true })).toBeVisible();
+    await f.page.keyboard.press('Backspace');
+    await expectCaretAtEnd('Текст ');
+    await f.page.keyboard.press('Space');
+    await f.page.keyboard.insertText('дальше');
+    await expectCaretAtEnd('Текст  дальше');
+
+    await f.page.keyboard.press('Space');
+    await f.page.keyboard.press('Enter');
+    await f.page.keyboard.insertText('Новый абзац');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect.poll(() => readFile(f.path, 'utf8')).toBe('Текст  дальше \n\nНовый абзац');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: пробелы после форматирования редактируются, явный перенос остаётся переносом', async () => {
+  const f = await fixture('**Текст** \r\n\r\nПервая  \r\nВторая\r\n');
+  try {
+    await f.mode(true);
+    const paragraphs = f.page.locator('.workspace-visual-editor .ProseMirror p');
+    const formatted = paragraphs.first();
+    await expect(formatted.locator('strong')).toHaveText('Текст');
+    await expect(paragraphs.last().locator('br:not(.ProseMirror-trailingBreak)')).toHaveCount(1);
+    await formatted.click();
+    await f.page.keyboard.press('End');
+    await f.page.keyboard.press('Space');
+    await f.page.keyboard.insertText('дальше');
+    await expect(formatted.locator('strong')).toHaveText('Текст');
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect
+      .poll(() => readFile(f.path, 'utf8'))
+      .toBe('**Текст**  дальше\r\n\r\nПервая  \r\nВторая\r\n');
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P7.1: visual восстанавливает Markdown и BOM с общей undo/redo', async () => {
   const source = '# История\r\n\r\n_текст_\r\n';
   const f = await fixture(source, true);

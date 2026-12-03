@@ -1,7 +1,13 @@
 import { preferredLineEnding, validBoundary, validSelection, validateSnapshot } from '../../core';
 import type { Result, SourceSelection } from '../../core';
 import type { MarkdownCommandError, MarkdownPlan } from './basic-formatting';
-import { descendants, parseMarkdown, sourceRange, visualInsert } from './markdown';
+import {
+  descendants,
+  parseMarkdown,
+  sourceRange,
+  trailingTextSpace,
+  visualInsert,
+} from './markdown';
 import type { Nodes, Paragraph } from 'mdast';
 import type { ParsedMarkdown } from './markdown';
 import { mapText } from './source-map';
@@ -139,6 +145,11 @@ function fragment(
   return { source, visible: text };
 }
 function visibleBoundary(parsed: ParsedMarkdown, node: Nodes, at: number): boolean {
+  const tail = trailingTextSpace(parsed.text, node);
+  if (tail) {
+    const end = contentRange(node)!.to;
+    if (at >= end && at <= end + tail.length) return true;
+  }
   return descendants(node).some((child) => {
     const range = sourceRange(child);
     if (child.type === 'inlineCode') {
@@ -266,8 +277,10 @@ function planParagraphRange(
     const left = fragment(parsed, first.children, a.from, from),
       right = fragment(parsed, last.children, to, b.to);
     if (!left || !right) return unsupported();
-    before = left;
-    after = right;
+    const leftTail = trailingTextSpace(parsed.text, first).slice(0, Math.max(0, from - a.to));
+    const rightTail = trailingTextSpace(parsed.text, last).slice(Math.max(0, to - b.to));
+    before = { source: left.source + safeEdges(leftTail), visible: left.visible + leftTail };
+    after = { ...right, source: right.source + rightTail };
     start = sourceRange(first).from;
     end = sourceRange(last).to;
     index = children.indexOf(first);
@@ -458,8 +471,11 @@ export function planParagraphEdit(
   if (!before || !after) return unsupported();
   const eol = lineEnding,
     range = sourceRange(block);
-  const tail = block.type === 'paragraph' ? parsed.text.slice(content.to, range.to) : '';
-  if (!/^[ \t]*$/.test(tail)) return unsupported();
+  const tail = trailingTextSpace(parsed.text, block);
+  if (block.type === 'paragraph' && content.to + tail.length !== range.to) return unsupported();
+  const endOfText = tail ? content.to + tail.length : visibleEdge(parsed, block, true);
+  const beforeSpace = tail.slice(0, Math.max(0, from - content.to));
+  const afterSpace = tail.slice(Math.max(0, to - content.to));
   let start = range.from,
     end = range.to,
     insert: string,
@@ -470,7 +486,8 @@ export function planParagraphEdit(
   if (action.kind === 'join-backward' || action.kind === 'join-forward') {
     if (from !== to || block.type !== 'paragraph') return unsupported();
     const backward = action.kind === 'join-backward';
-    if (from !== visibleEdge(parsed, block, !backward)) return unsupported();
+    if (from !== visibleEdge(parsed, block, !backward) && (backward || from !== endOfText))
+      return unsupported();
     const other = parsed.tree.children[index + (backward ? -1 : 1)];
     if (!other) return { ok: true, value: { body: { changes: [] }, selection } };
     if (
@@ -498,19 +515,16 @@ export function planParagraphEdit(
     expected = [{ type: 'paragraph', text: left.visible + leftTail + right.visible }];
   } else if (
     action.kind === 'split-block' ||
-    (action.kind === 'hard-break' &&
-      block.type === 'paragraph' &&
-      from === to &&
-      to === visibleEdge(parsed, block, true))
+    (action.kind === 'hard-break' && block.type === 'paragraph' && from === to && to === endOfText)
   ) {
-    insert = prefix + before.source + eol + eol + after.source + tail;
-    caret = start + prefix.length + before.source.length + eol.length * 2;
+    insert = prefix + before.source + beforeSpace + eol + eol + after.source + afterSpace;
+    caret = start + prefix.length + before.source.length + beforeSpace.length + eol.length * 2;
     expected = [
       { type: block.type as 'paragraph' | 'heading', text: before.visible },
       { type: 'paragraph', text: after.visible },
     ].filter((part) => part.text !== '') as typeof expected;
     if (!before.visible && block.type === 'heading') {
-      insert = eol + eol + after.source + tail;
+      insert = eol + eol + after.source + afterSpace;
       caret = start + eol.length * 2;
     }
   } else {
@@ -530,12 +544,13 @@ export function planParagraphEdit(
           .map((line) => safeEdges(visualInsert(parsed.text, line, 'text')))
           .join('  ' + eol),
       );
-    pieces[0] = before.source + pieces[0]!;
+    pieces[0] = before.source + safeEdges(beforeSpace) + pieces[0]!;
     const last = pieces.length - 1;
     caret = start + prefix.length + pieces.join(eol + eol).length;
-    pieces[last] += after.source + tail;
+    pieces[last] += after.source + afterSpace;
     const texts = chunks.map(
-      (chunk, at) => (at === 0 ? before.visible : '') + chunk + (at === last ? after.visible : ''),
+      (chunk, at) =>
+        (at === 0 ? before.visible + beforeSpace : '') + chunk + (at === last ? after.visible : ''),
     );
     if (texts.some((text) => !text))
       return unsupported(

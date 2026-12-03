@@ -45,6 +45,16 @@ export function parseMarkdown(text: string, sourceRevision = 0): ParsedMarkdown 
 export function sourceRange(node: Nodes): { from: number; to: number } {
   return { from: node.position?.start.offset ?? 0, to: node.position?.end.offset ?? 0 };
 }
+export function trailingTextSpace(text: string, node: Nodes): string {
+  if (node.type !== 'paragraph' && node.type !== 'heading') return '';
+  const last = node.children.at(-1);
+  if (!last) return '';
+  const suffix = text.slice(sourceRange(last).to, sourceRange(node).to);
+  // For a Setext heading only the whitespace on the text line is editable.
+  const end = suffix.search(/[\r\n]/);
+  const tail = end < 0 ? suffix : suffix.slice(0, end);
+  return /^[ \t]+$/.test(tail) ? tail : '';
+}
 export function descendants(node: Nodes): Nodes[] {
   return [
     node,

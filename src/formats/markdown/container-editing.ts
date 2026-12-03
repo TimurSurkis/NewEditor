@@ -14,11 +14,16 @@ export type ContainerAction =
   | { readonly kind: 'set-task'; readonly checked: boolean };
 export type StructuralAction = ContainerAction | ParagraphAction;
 const reject = (
-  message = 'Неоднозначная структура: используйте исходный режим',
+  message = 'Команда неприменима к текущей структуре Markdown',
 ): Result<never, MarkdownCommandError> => ({ ok: false, error: { code: 'unsupported', message } });
 const children = (node: Nodes): readonly Nodes[] => ('children' in node ? node.children : []);
 const startLine = (text: string, at: number) =>
-  Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1;
+  at === 0 ? 0 : Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1;
+function blankLine(text: string, at: number) {
+  const from = startLine(text, at);
+  const space = /^[ \t]*(?=\r\n|\r|\n|$)/.exec(text.slice(from));
+  return space ? { from, to: from + space[0].length } : null;
+}
 function pathAt(node: Nodes, at: number): Nodes[] {
   const child = children(node).find((n) => sourceRange(n).from <= at && sourceRange(n).to >= at);
   return [node, ...(child ? pathAt(child, at) : [])];
@@ -313,6 +318,51 @@ function nextMarker(m: NonNullable<ReturnType<typeof marker>>): string {
     (m.number ? `${Number(m.number) + 1}${m.delimiter} ` : `${m.bullet} `) + (m.task ? '[ ] ' : '')
   );
 }
+function listPrefix(style: 'bullet' | 'ordered' | 'task', index = 0, checked = false): string {
+  if (style === 'ordered') return `${index + 1}. `;
+  return style === 'task' ? `- [${checked ? 'x' : ' '}] ` : '- ';
+}
+
+function insertEmptyContainer(
+  parsed: ParsedMarkdown,
+  selection: SourceSelection,
+  line: { from: number; to: number },
+  marker: string,
+  lineEnding: ReturnType<typeof preferredLineEnding>,
+): Result<MarkdownPlan, MarkdownCommandError> {
+  const blocks = parsed.tree.children;
+  const next = blocks.findIndex((node) => sourceRange(node).from >= line.to);
+  const index = next < 0 ? blocks.length : next;
+  const before = blocks[index - 1];
+  const after = blocks[index];
+  const needsSeparator = (gap: string) => (gap.match(/\r\n|\r|\n/g)?.length ?? 0) < 2;
+  const prefix =
+    before && needsSeparator(parsed.text.slice(sourceRange(before).to, line.from))
+      ? lineEnding
+      : '';
+  const suffix =
+    after && needsSeparator(parsed.text.slice(line.to, sourceRange(after).from)) ? lineEnding : '';
+  const start = line.from + prefix.length;
+  return finish(
+    parsed,
+    selection,
+    [{ ...line, insert: prefix + marker + suffix }],
+    (tree, text) => {
+      const candidates = children(tree);
+      const created = candidates.find((node) => sourceRange(node).from === start);
+      return (
+        created?.type === (marker === '> ' ? 'blockquote' : 'list') &&
+        semanticVisible(created, text) === '' &&
+        candidates.length === blocks.length + 1 &&
+        candidates
+          .filter((node) => node !== created)
+          .every((node, index) => fingerprint(node) === fingerprint(blocks[index]!))
+      );
+    },
+    start + marker.length,
+  );
+}
+
 function contains(node: Nodes, from: number, to: number) {
   const r = sourceRange(node);
   return r.from <= from && r.to >= to;
@@ -320,6 +370,27 @@ function contains(node: Nodes, from: number, to: number) {
 function intersects(node: Nodes, from: number, to: number) {
   const r = sourceRange(node);
   return from === to ? r.from <= from && r.to >= from : r.from < to && r.to > from;
+}
+
+function containerPath(parsed: ParsedMarkdown, at: number) {
+  // Empty markers can end before their trailing spaces in mdast.
+  let markerEnd = at;
+  while (markerEnd > 0 && /[ \t]/.test(parsed.text[markerEnd - 1]!)) markerEnd--;
+  const path = pathAt(parsed.tree, at);
+  const markerPath = markerEnd === at ? path : pathAt(parsed.tree, markerEnd);
+  const emptyItem = markerPath.find((n): n is ListItem => {
+    if (n.type !== 'listItem') return false;
+    const m = marker(parsed, n);
+    return !!m && at >= m.at && at <= m.end && !parsed.text.slice(m.end, sourceRange(n).to).trim();
+  });
+  const emptyQuote = markerPath.find(
+    (n) => n.type === 'blockquote' && !n.children.length && sourceRange(n).to <= at,
+  );
+  return {
+    path: emptyItem || emptyQuote ? markerPath : path,
+    emptyItem,
+    emptyQuote,
+  };
 }
 
 export function containerState(
@@ -371,7 +442,7 @@ export function containerActionReason(
 ): string | null {
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
-  const path = pathAt(parsed.tree, from);
+  const { path, emptyItem, emptyQuote } = containerPath(parsed, from);
   const list = path.filter((n): n is List => n.type === 'list').at(-1);
   const item = path.filter((n): n is ListItem => n.type === 'listItem').at(-1);
   if (key === 'indent' || key === 'outdent') {
@@ -387,14 +458,21 @@ export function containerActionReason(
       return 'Пункт с дочерними блоками: используйте исходный режим';
     return null;
   }
+  const quote = [...path]
+    .reverse()
+    .find(
+      (n) =>
+        n.type === 'blockquote' && (contains(n, from, to) || (n === emptyQuote && from === to)),
+    );
   const scope =
     key === 'quote'
-      ? [...path].reverse().find((n) => n.type === 'blockquote' && contains(n, from, to))
-      : list && contains(list, from, to)
+      ? quote
+      : list && (contains(list, from, to) || (emptyItem && from === to))
         ? list
-        : null;
+        : quote;
   const nodes = scope ? [scope] : parsed.tree.children.filter((n) => intersects(n, from, to));
-  if (!nodes.length) return 'Выберите текстовый блок';
+  if (!nodes.length)
+    return from === to && blankLine(parsed.text, from) ? null : 'Выберите текстовый блок';
   if (nodes.some(unsafe)) return 'Защищённый фрагмент: используйте исходный режим';
   if (
     key !== 'quote' &&
@@ -414,28 +492,7 @@ export function planContainerEdit(
     return { ok: false, error: { code: 'invalid-input', message: 'Некорректное выделение' } };
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
-  // Empty items may end before their trailing spaces in mdast.
-  let path = pathAt(parsed.tree, from);
-  const emptyItem = descendants(parsed.tree)
-    .filter((n): n is ListItem => n.type === 'listItem')
-    .find((n) => {
-      const m = marker(parsed, n);
-      return (
-        m && from >= m.at && from <= m.end && !parsed.text.slice(m.end, sourceRange(n).to).trim()
-      );
-    });
-  if (emptyItem) path = pathAt(parsed.tree, sourceRange(emptyItem).from);
-  const emptyQuote = descendants(parsed.tree)
-    .filter((n) => n.type === 'blockquote')
-    .find((n) => {
-      const r = sourceRange(n);
-      return (
-        r.to <= from &&
-        startLine(parsed.text, r.to) === startLine(parsed.text, from) &&
-        /^[ \t]*$/.test(parsed.text.slice(r.to, from))
-      );
-    });
-  if (emptyQuote) path = pathAt(parsed.tree, sourceRange(emptyQuote).from);
+  const { path, emptyItem, emptyQuote } = containerPath(parsed, from);
   const item = path.filter((n): n is ListItem => n.type === 'listItem').at(-1);
   const list = path.filter((n): n is List => n.type === 'list').at(-1);
   const quote = path.filter((n) => n.type === 'blockquote').at(-1);
@@ -444,6 +501,18 @@ export function planContainerEdit(
   const count = (tree: Nodes, type: string) =>
     descendants(tree).filter((n) => n.type === type).length;
   const unchangedText = (tree: Nodes, text: string) => semanticVisible(tree, text) === textBefore;
+
+  if (
+    from === to &&
+    path.length === 1 &&
+    (action.kind === 'set-list' || (action.kind === 'set-quote' && action.enabled))
+  ) {
+    const line = blankLine(parsed.text, from);
+    if (line) {
+      const prefix = action.kind === 'set-list' ? listPrefix(action.style) : '> ';
+      return insertEmptyContainer(parsed, selection, line, prefix, lineEnding);
+    }
+  }
 
   // CommonMark treats an empty nested '-' as a Setext underline. The editing
   // command deliberately recognises the unfinished item from source, not AST.
@@ -541,7 +610,7 @@ export function planContainerEdit(
       lineEnding,
     );
   if (action.kind === 'set-list') {
-    const target = list && contains(list, from, to) ? list : null;
+    const target = list && (contains(list, from, to) || (emptyItem && from === to)) ? list : null;
     if (target) {
       if (unsafe(target)) return reject();
       const changes: TextChange[] = [];
@@ -551,12 +620,7 @@ export function planContainerEdit(
         if (!m) return;
         if (!parsed.text.slice(m.end, sourceRange(n).to).trim())
           paragraphDelta += (action.style === 'task' ? 1 : 0) - (m.task ? 1 : 0);
-        const insert =
-          action.style === 'ordered'
-            ? `${i + 1}. `
-            : action.style === 'task'
-              ? `- [${m.checked ? 'x' : ' '}] `
-              : '- ';
+        const insert = listPrefix(action.style, i, m.checked);
         changes.push({ from: m.at, to: m.end, insert });
         // Preserve continuation indentation when the marker width changes.
         const nextWidth = action.style === 'ordered' ? `${i + 1}. `.length : 2;
@@ -604,7 +668,7 @@ export function planContainerEdit(
     const changes: TextChange[] = blocks.map((n, i) => ({
       from: sourceRange(n).from,
       to: sourceRange(n).from,
-      insert: action.style === 'ordered' ? `${i + 1}. ` : action.style === 'task' ? '- [ ] ' : '- ',
+      insert: listPrefix(action.style, i),
     }));
     // Continuation lines receive the same content indentation.
     blocks.forEach((n, i) => {

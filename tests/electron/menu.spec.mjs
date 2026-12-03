@@ -29,6 +29,33 @@ async function fixture() {
   return { app, page, folder, close };
 }
 
+test('Стартовый экран: открытие файла и меню создания TXT или Markdown', async () => {
+  const { page, close } = await fixture();
+  try {
+    const actions = page.locator('.workspace-empty-actions');
+    await expect(actions.getByRole('button', { name: 'Открыть файл…' })).toBeVisible();
+    const menu = actions.locator('details');
+    const toggle = menu.locator('summary');
+    await expect(toggle).toHaveText('Новый документ');
+    await toggle.click();
+    await expect(menu.getByRole('button', { name: 'Новый TXT' })).toBeVisible();
+    await expect(menu.getByRole('button', { name: 'Новый Markdown' })).toBeVisible();
+    await toggle.press('Escape');
+    await expect(toggle).toBeFocused();
+    await expect(menu).not.toHaveAttribute('open', '');
+    await toggle.click();
+    await menu.getByRole('button', { name: 'Новый TXT' }).click();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('.txt');
+    await page.getByRole('button', { name: /Закрыть Без имени.*\.txt/ }).click();
+    await expect(actions).toBeVisible();
+    await toggle.click();
+    await menu.getByRole('button', { name: 'Новый Markdown' }).click();
+    await expect(page.getByRole('tab', { selected: true })).toContainText('.md');
+  } finally {
+    await close();
+  }
+});
+
 test('Меню файла и вида выполняют сценарии и закрываются с клавиатуры', async () => {
   const { page, close } = await fixture();
   try {

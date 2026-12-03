@@ -229,16 +229,27 @@
   margin-top: 8px;
 }
 
-.workspace .workspace-empty-actions button {
+.workspace .workspace-empty-actions > button,
+.workspace .workspace-empty-actions > .command-menu > summary {
   padding: 7px 12px;
 }
 
-.workspace .workspace-empty-actions button:first-child {
+.workspace .workspace-empty-actions > .command-menu > summary {
+  border: 1px solid var(--control-border);
+  background: var(--paper);
+}
+
+.workspace .workspace-empty-actions > .command-menu > summary:hover,
+.workspace .workspace-empty-actions > .command-menu[open] > summary {
+  background: var(--hover);
+}
+
+.workspace .workspace-empty-actions > button:first-child {
   color: #fff;
   background: var(--primary);
 }
 
-.workspace .workspace-empty-actions button:first-child:not(:disabled):hover {
+.workspace .workspace-empty-actions > button:first-child:not(:disabled):hover {
   background: var(--primary-hover);
 }
 

@@ -364,18 +364,20 @@ export function Workspace({
             >
               {state.opening ? 'Открытие…' : 'Открыть файл…'}
             </button>
-            <button
-              disabled={state.transitioning || state.ending}
-              onClick={() => void workspace.create('txt')}
-            >
-              Новый TXT
-            </button>
-            <button
-              disabled={state.transitioning || state.ending}
-              onClick={() => void workspace.create('markdown')}
-            >
-              Новый Markdown
-            </button>
+            <CommandMenu title="Новый документ">
+              <button
+                disabled={state.transitioning || state.ending}
+                onClick={() => void workspace.create('txt')}
+              >
+                Новый TXT
+              </button>
+              <button
+                disabled={state.transitioning || state.ending}
+                onClick={() => void workspace.create('markdown')}
+              >
+                Новый Markdown
+              </button>
+            </CommandMenu>
           </div>
         </section>
       )}

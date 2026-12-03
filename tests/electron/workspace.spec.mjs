@@ -384,7 +384,7 @@ test('P5.2: IME flush перед переключением и создание�
     await cdp.send('Input.imeSetComposition', { text: '中', selectionStart: 1, selectionEnd: 1 });
     await f.page.evaluate(() =>
       [...document.querySelectorAll('button')]
-        .find((button) => button.textContent === 'Новый TXT')
+        .find((button) => button.textContent.trim() === 'Новый TXT')
         .click(),
     );
     await expect(f.page.getByRole('tab')).toHaveCount(2);

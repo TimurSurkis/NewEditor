@@ -1,4 +1,13 @@
 import { useRef, useState, useSyncExternalStore } from 'react';
+import {
+  LuFilePlus,
+  LuFolderOpen,
+  LuSave,
+  LuSaveAll,
+  LuHistory,
+  LuPlus,
+  LuX,
+} from 'react-icons/lu';
 import type {
   DraftRecoveryBrowser,
   HistoryBrowser,
@@ -96,28 +105,28 @@ export function Workspace({
             disabled={state.transitioning || state.ending}
             onClick={() => void workspace.create('txt')}
           >
-            Новый TXT
+            <LuFilePlus aria-hidden="true" focusable="false" /> Новый TXT
           </button>
           <button
             disabled={state.transitioning || state.ending}
             onClick={() => void workspace.create('markdown')}
           >
-            Новый Markdown
+            <LuFilePlus aria-hidden="true" focusable="false" /> Новый Markdown
           </button>
           <button
             disabled={state.opening || state.transitioning || state.ending}
             onClick={() => void workspace.open()}
           >
-            Открыть…
+            <LuFolderOpen aria-hidden="true" focusable="false" /> Открыть…
           </button>
           <button disabled={saveDisabled} onClick={() => active && void workspace.save(active.id)}>
-            Сохранить
+            <LuSave aria-hidden="true" focusable="false" /> Сохранить
           </button>
           <button
             disabled={saveDisabled}
             onClick={() => active && void workspace.save(active.id, true)}
           >
-            Сохранить как…
+            <LuSaveAll aria-hidden="true" focusable="false" /> Сохранить как…
           </button>
           <button
             disabled={
@@ -128,7 +137,7 @@ export function Workspace({
             Закрыть вкладку
           </button>
           <button disabled={!active || state.transitioning || state.ending} onClick={showHistory}>
-            История версий…
+            <LuHistory aria-hidden="true" focusable="false" /> История версий…
           </button>
           <button disabled={state.ending} onClick={() => setRecoveryOpen(true)}>
             Восстановление черновиков…
@@ -224,24 +233,27 @@ export function Workspace({
                     disabled={tab.closing || tab.saving || state.transitioning || state.ending}
                     onClick={() => void workspace.close(tab.id)}
                   >
-                    ×
+                    <LuX aria-hidden="true" focusable="false" />
                   </button>
                 </div>
               ))}
             </div>
             <div className="workspace-add-tab">
-              <CommandMenu title="+" label="Новый документ">
+              <CommandMenu
+                title={<LuPlus aria-hidden="true" focusable="false" />}
+                label="Новый документ"
+              >
                 <button
                   disabled={state.transitioning || state.ending}
                   onClick={() => void workspace.create('txt')}
                 >
-                  Новый TXT
+                  <LuFilePlus aria-hidden="true" focusable="false" /> Новый TXT
                 </button>
                 <button
                   disabled={state.transitioning || state.ending}
                   onClick={() => void workspace.create('markdown')}
                 >
-                  Новый Markdown
+                  <LuFilePlus aria-hidden="true" focusable="false" /> Новый Markdown
                 </button>
               </CommandMenu>
             </div>
@@ -362,6 +374,7 @@ export function Workspace({
               disabled={state.opening || state.transitioning || state.ending}
               onClick={() => void workspace.open()}
             >
+              <LuFolderOpen aria-hidden="true" focusable="false" />{' '}
               {state.opening ? 'Открытие…' : 'Открыть файл…'}
             </button>
             <CommandMenu title="Новый документ">
@@ -369,13 +382,13 @@ export function Workspace({
                 disabled={state.transitioning || state.ending}
                 onClick={() => void workspace.create('txt')}
               >
-                Новый TXT
+                <LuFilePlus aria-hidden="true" focusable="false" /> Новый TXT
               </button>
               <button
                 disabled={state.transitioning || state.ending}
                 onClick={() => void workspace.create('markdown')}
               >
-                Новый Markdown
+                <LuFilePlus aria-hidden="true" focusable="false" /> Новый Markdown
               </button>
             </CommandMenu>
           </div>

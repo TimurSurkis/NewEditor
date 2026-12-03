@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { LuX } from 'react-icons/lu';
 import type { DraftRecoveryBrowser, WorkspaceApplication } from '../../application';
 
 export function DraftRecoveryPanel({
@@ -82,7 +83,7 @@ export function DraftRecoveryPanel({
               returnFocus();
             }}
           >
-            ×
+            <LuX aria-hidden="true" focusable="false" />
           </button>
         </div>
       )}

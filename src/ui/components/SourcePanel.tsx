@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
+import { LuChevronDown, LuChevronUp, LuX } from 'react-icons/lu';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { MarkdownToolbar } from './MarkdownToolbar';
 
@@ -96,16 +97,20 @@ export function SourcePanel({
             {state.current} / {state.matches}
           </output>
           <button
+            aria-label="Предыдущее"
+            title="Предыдущее совпадение (Shift+F3)"
             disabled={!state.matches || state.busy || !state.editable}
             onClick={() => void editor.find(id, true)}
           >
-            Предыдущее
+            <LuChevronUp aria-hidden="true" focusable="false" />
           </button>
           <button
+            aria-label="Следующее"
+            title="Следующее совпадение (F3)"
             disabled={!state.matches || state.busy || !state.editable}
             onClick={() => void editor.find(id)}
           >
-            Следующее
+            <LuChevronDown aria-hidden="true" focusable="false" />
           </button>
           <button
             aria-label="Закрыть поиск"
@@ -115,7 +120,7 @@ export function SourcePanel({
               editor.focusDocument(id);
             }}
           >
-            ×
+            <LuX aria-hidden="true" focusable="false" />
           </button>
           {state.replaceOpen && (
             <div className="source-replacement">

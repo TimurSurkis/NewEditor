@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
+import { LuUndo2, LuRedo2, LuScissors, LuCopy, LuClipboardPaste, LuSearch } from 'react-icons/lu';
 import type { ReadClipboard } from '../../application';
 import type { WorkspaceEditor } from '../editors/workspace-editor';
 import { CommandMenu } from './CommandMenu';
@@ -31,37 +32,37 @@ export function EditMenu({
   return (
     <CommandMenu title="Правка">
       <button disabled={locked || !view?.canUndo} onClick={() => id && void editor.history(id)}>
-        Отменить
+        <LuUndo2 aria-hidden="true" focusable="false" /> Отменить
       </button>
       <button
         disabled={locked || !view?.canRedo}
         onClick={() => id && void editor.history(id, true)}
       >
-        Повторить
+        <LuRedo2 aria-hidden="true" focusable="false" /> Повторить
       </button>
       <button
         disabled={clipboardLocked || noSelection}
         onClick={() => id && void editor.clipboard(id, 'cut', readClipboard)}
       >
-        Вырезать
+        <LuScissors aria-hidden="true" focusable="false" /> Вырезать
       </button>
       <button
         disabled={clipboardLocked || noSelection}
         onClick={() => id && void editor.clipboard(id, 'copy', readClipboard)}
       >
-        Копировать
+        <LuCopy aria-hidden="true" focusable="false" /> Копировать
       </button>
       <button
         disabled={clipboardLocked}
         onClick={() => id && void editor.clipboard(id, 'paste', readClipboard)}
       >
-        Вставить
+        <LuClipboardPaste aria-hidden="true" focusable="false" /> Вставить
       </button>
       <button disabled={locked} onClick={() => id && void editor.selectAll(id)}>
         Выделить всё
       </button>
       <button disabled={locked} onClick={() => search(false)}>
-        Найти…
+        <LuSearch aria-hidden="true" focusable="false" /> Найти…
       </button>
       <button disabled={locked} onClick={() => search(true)}>
         Заменить…

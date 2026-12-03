@@ -8,7 +8,7 @@ export function CommandMenu({
   label,
   anchorRef,
 }: {
-  readonly title: string;
+  readonly title: ReactNode;
   readonly children: ReactNode;
   readonly group?: string;
   readonly label?: string;

@@ -1,7 +1,30 @@
 import type { LinkDialogSnapshot, SourceView, WorkspaceEditor } from '../editors/workspace-editor';
 import { classifyMarkdownUrl } from '../../formats';
-import type { InlineStyle, LinkAction } from '../../formats';
+import type { LinkAction } from '../../formats';
 import { useEffect, useRef, useState } from 'react';
+import {
+  LuBold,
+  LuItalic,
+  LuStrikethrough,
+  LuCode,
+  LuList,
+  LuListOrdered,
+  LuListChecks,
+  LuQuote,
+  LuIndentIncrease,
+  LuIndentDecrease,
+  LuLink2,
+  LuLink2Off,
+  LuImagePlus,
+  LuTable,
+  LuTrash2,
+} from 'react-icons/lu';
+import {
+  TbRowInsertBottom,
+  TbColumnInsertRight,
+  TbRowRemove,
+  TbColumnRemove,
+} from 'react-icons/tb';
 import { CommandMenu } from './CommandMenu';
 
 function LinkDialog({
@@ -204,13 +227,22 @@ export function MarkdownToolbar({
     indent: 'Увеличить отступ',
     outdent: 'Уменьшить отступ',
   } as const;
-  const blockButton = (key: keyof typeof blockCommands, symbol?: string) => {
+  const blockIcons = {
+    quote: LuQuote,
+    bullet: LuList,
+    ordered: LuListOrdered,
+    task: LuListChecks,
+    indent: LuIndentIncrease,
+    outdent: LuIndentDecrease,
+  };
+  const blockButton = (key: keyof typeof blockCommands, compact = false) => {
     const status = state.containers[key];
     const label = blockCommands[key];
+    const Icon = blockIcons[key];
     return (
       <button
         key={key}
-        className={symbol ? 'format-symbol' : undefined}
+        className={compact ? 'format-symbol' : 'icon-label'}
         aria-label={label}
         aria-pressed={status?.active ?? false}
         title={status?.reason ?? label}
@@ -226,7 +258,8 @@ export function MarkdownToolbar({
           )
         }
       >
-        {symbol ?? label}
+        <Icon aria-hidden="true" focusable="false" />
+        {!compact && label}
       </button>
     );
   };
@@ -292,12 +325,12 @@ export function MarkdownToolbar({
           </select>
           {(
             [
-              ['strong', 'Жирный', 'B'],
-              ['emphasis', 'Курсив', 'I'],
-              ['strike', 'Зачёркнутый', 'S'],
-              ['code', 'Код в строке', '<>'],
+              ['strong', 'Жирный', LuBold],
+              ['emphasis', 'Курсив', LuItalic],
+              ['strike', 'Зачёркнутый', LuStrikethrough],
+              ['code', 'Код в строке', LuCode],
             ] as const
-          ).map(([style, label, symbol]: readonly [InlineStyle, string, string]) => (
+          ).map(([style, label, Icon]) => (
             <button
               key={style}
               className={`format-symbol format-${style}`}
@@ -310,11 +343,11 @@ export function MarkdownToolbar({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => void editor.format(id, { kind: 'toggle-inline', style })}
             >
-              {symbol}
+              <Icon aria-hidden="true" focusable="false" />
             </button>
           ))}
-          {blockButton('bullet', '• ≡')}
-          {blockButton('ordered', '1 ≡')}
+          {blockButton('bullet', true)}
+          {blockButton('ordered', true)}
         </div>
         <div className="markdown-more">
           <CommandMenu title="Вставка" group="markdown-commands">
@@ -326,7 +359,7 @@ export function MarkdownToolbar({
                 })
               }
             >
-              Ссылка…
+              <LuLink2 aria-hidden="true" focusable="false" /> Ссылка…
             </button>
             <button
               disabled={disabled || state.composing}
@@ -336,13 +369,13 @@ export function MarkdownToolbar({
                 })
               }
             >
-              Изображение…
+              <LuImagePlus aria-hidden="true" focusable="false" /> Изображение…
             </button>
             <button
               disabled={disabled || state.composing}
               onClick={() => void editor.format(id, { kind: 'remove-link' })}
             >
-              Снять ссылку
+              <LuLink2Off aria-hidden="true" focusable="false" /> Снять ссылку
             </button>
             <button
               disabled={disabled || state.composing}
@@ -360,17 +393,17 @@ export function MarkdownToolbar({
                 })
               }
             >
-              Вставить таблицу…
+              <LuTable aria-hidden="true" focusable="false" /> Вставить таблицу…
             </button>
             {(
               [
-                ['table-add-row', 'Добавить строку'],
-                ['table-add-column', 'Добавить столбец'],
-                ['table-delete-row', 'Удалить строку'],
-                ['table-delete-column', 'Удалить столбец'],
-                ['table-delete', 'Удалить таблицу'],
+                ['table-add-row', 'Добавить строку', TbRowInsertBottom],
+                ['table-add-column', 'Добавить столбец', TbColumnInsertRight],
+                ['table-delete-row', 'Удалить строку', TbRowRemove],
+                ['table-delete-column', 'Удалить столбец', TbColumnRemove],
+                ['table-delete', 'Удалить таблицу', LuTrash2],
               ] as const
-            ).map(([kind, label]) => {
+            ).map(([kind, label, Icon]) => {
               const reason = !state.table
                 ? state.mode === 'visual'
                   ? 'Выберите ячейку таблицы'
@@ -387,7 +420,7 @@ export function MarkdownToolbar({
                   disabled={disabled || state.composing || !!reason}
                   onClick={() => void editor.format(id, { kind })}
                 >
-                  {label}
+                  <Icon aria-hidden="true" focusable="false" /> {label}
                 </button>
               );
             })}

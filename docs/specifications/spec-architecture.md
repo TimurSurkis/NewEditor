@@ -32,6 +32,7 @@
 | Сборка Electron | electron-vite 6.0.0 | [npm](https://registry.npmjs.org/electron-vite/latest) |
 | Сборка UI | Vite 8.3.8, `@vitejs/plugin-react` 6.3.0 | [Vite](https://registry.npmjs.org/vite/latest), [плагин React](https://registry.npmjs.org/@vitejs%2fplugin-react/latest) |
 | Интерфейс | React и React DOM 19.3.1 | [React](https://registry.npmjs.org/react/latest), [React DOM](https://registry.npmjs.org/react-dom/latest) |
+| Иконки интерфейса | `react-icons` 5.7.0, Lucide и иконки операций таблицы Tabler | Контурный стиль; состав — в [спецификации интерфейса](spec-desktop-interface.md#иконки) |
 | Упаковка | electron-builder 26.18.0 | [npm](https://registry.npmjs.org/electron-builder/latest) |
 | SQLite | `better-sqlite3` 13.2.0 | [npm](https://registry.npmjs.org/better-sqlite3/latest) |
 | Проверка чистой логики | Vitest 5.1.1 | [npm](https://registry.npmjs.org/vitest/latest) |

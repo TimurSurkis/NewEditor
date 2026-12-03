@@ -124,7 +124,13 @@ test('Уведомление о черновиках скрывается до �
     f = await fixture(f.folder);
     let notice = f.page.getByRole('button', { name: 'Посмотреть черновики' });
     await expect(notice).toBeVisible();
-    await f.page.getByRole('button', { name: 'Скрыть уведомление о черновиках' }).click();
+    const close = f.page.getByRole('button', { name: 'Скрыть уведомление о черновиках' });
+    const bounds = await close.evaluate((button) => ({
+      right: button.getBoundingClientRect().right,
+      containerRight: button.parentElement.getBoundingClientRect().right,
+    }));
+    expect(bounds.containerRight - bounds.right).toBeLessThan(20);
+    await close.click();
     await expect(notice).toHaveCount(0);
     await expect(commandMenu(f.page, 'Файл')).toBeFocused();
     await clickCommand(f.page, 'Файл', 'Восстановление черновиков…');

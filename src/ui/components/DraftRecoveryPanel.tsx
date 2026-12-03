@@ -62,17 +62,19 @@ export function DraftRecoveryPanel({
   return (
     <>
       {choices.length > 0 && !open && !noticeHidden && (
-        <p className="workspace-notice" aria-live="polite">
-          Найдены черновики.{' '}
-          <button
-            ref={noticeButton}
-            onClick={() => {
-              fromNotice.current = true;
-              setOpen(true);
-            }}
-          >
-            Посмотреть черновики
-          </button>{' '}
+        <div className="workspace-notice draft-recovery-notice" aria-live="polite">
+          <span>
+            Найдены черновики.{' '}
+            <button
+              ref={noticeButton}
+              onClick={() => {
+                fromNotice.current = true;
+                setOpen(true);
+              }}
+            >
+              Посмотреть черновики
+            </button>
+          </span>
           <button
             aria-label="Скрыть уведомление о черновиках"
             onClick={() => {
@@ -82,7 +84,7 @@ export function DraftRecoveryPanel({
           >
             ×
           </button>
-        </p>
+        </div>
       )}
       {error && !open && !storageFailed && (
         <p className="workspace-notice" role="alert">

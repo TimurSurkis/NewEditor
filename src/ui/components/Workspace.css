@@ -327,6 +327,17 @@
   font-weight: 600;
 }
 
+.draft-recovery-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.draft-recovery-notice > button {
+  flex: none;
+}
+
 .markdown-toolbar {
   flex-wrap: wrap;
   gap: 4px 6px;

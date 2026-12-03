@@ -42,6 +42,7 @@ import type {
   EditorHost,
   EditorInstance,
   EditorMode,
+  EditorScroll,
 } from './contracts';
 import { sourceEditor } from './source-editor';
 import { visualEditor } from './visual-editor';
@@ -148,8 +149,8 @@ interface Entry {
   cached: string | null;
   matches: readonly TextMatch[];
   parsed: ParsedMarkdown | null;
-  visualScroll: { readonly top: number; readonly left: number } | null;
-  sourceScroll: { readonly top: number; readonly left: number } | null;
+  visualScroll: EditorScroll | null;
+  sourceScroll: EditorScroll | null;
 }
 
 export class WorkspaceEditor {
@@ -979,6 +980,12 @@ export class WorkspaceEditor {
     this.app.breakUndoGroup(id);
     this.refresh(entry, false);
     if (element) this.mount(id, element);
+  }
+  dismissError(id: string): void {
+    const entry = this.entries.get(id);
+    if (!entry || entry.view.pending !== null) return;
+    entry.view = { ...entry.view, error: null };
+    this.refresh(entry, false);
   }
   setSearch(
     id: string,

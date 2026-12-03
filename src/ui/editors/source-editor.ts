@@ -6,7 +6,13 @@ import { preferredLineEnding } from '../../core';
 import { mapText, sourceToText } from '../../formats';
 import type { TextMap } from '../../formats';
 import type { TextChange } from '../../core';
-import type { EditorFactory, EditorFrame, EditorHost, EditorInstance } from './contracts';
+import type {
+  EditorFactory,
+  EditorFrame,
+  EditorHost,
+  EditorInstance,
+  EditorScroll,
+} from './contracts';
 import { edit, textDifference } from './transaction';
 import { Composition } from './composition';
 
@@ -234,10 +240,21 @@ class SourceEditor implements EditorInstance {
   private readonly onScroll = () => {
     if (this.view.dom.isConnected) this.host.scrollChanged?.('source', this.getScroll());
   };
-  getScroll() {
-    return { top: this.view.scrollDOM.scrollTop, left: this.view.scrollDOM.scrollLeft };
+  getScroll(): EditorScroll {
+    return {
+      top: this.view.scrollDOM.scrollTop,
+      left: this.view.scrollDOM.scrollLeft,
+      sourceSnapshot: {
+        revision: this.frame.state.document.sourceRevision,
+        effect: this.view.scrollSnapshot(),
+      },
+    };
   }
-  setScroll(position: { readonly top: number; readonly left: number }): void {
+  setScroll(position: EditorScroll): void {
+    if (position.sourceSnapshot?.revision === this.frame.state.document.sourceRevision) {
+      this.view.dispatch({ effects: position.sourceSnapshot.effect });
+      return;
+    }
     this.view.requestMeasure({
       key: this,
       read: () => position,

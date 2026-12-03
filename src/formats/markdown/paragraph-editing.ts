@@ -18,7 +18,7 @@ interface Fragment {
   readonly visible: string;
 }
 const unsupported = (
-  message = 'Этот структурный диапазон пока требует исходный режим',
+  message = 'Эту правку можно сделать в режиме «Исходник»',
 ): Result<never, MarkdownCommandError> => ({
   ok: false,
   error: { code: 'unsupported', message },
@@ -29,6 +29,9 @@ function visible(node: Nodes): string {
   if (node.type === 'image' || node.type === 'imageReference') return node.alt ?? '';
   if (node.type === 'break') return '\n';
   return 'children' in node ? node.children.map(visible).join('') : '';
+}
+function shape(node: unknown): string {
+  return JSON.stringify(node, (key, value: unknown) => (key === 'position' ? undefined : value));
 }
 function safeEdges(text: string): string {
   return text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, (edge) =>
@@ -232,8 +235,6 @@ function planParagraphRange(
   const next = parseMarkdown(parsed.text.slice(0, start) + insert + parsed.text.slice(end));
   const count = selected.length;
   const actual = next.tree.children.slice(index, index + expectedNonempty.length);
-  const shape = (node: unknown) =>
-    JSON.stringify(node, (key, value: unknown) => (key === 'position' ? undefined : value));
   if (
     next.tree.children.length !== children.length - count + expectedNonempty.length ||
     actual.some((node, i) => node.type !== 'paragraph' || visible(node) !== expectedNonempty[i]) ||
@@ -312,6 +313,22 @@ export function planParagraphEdit(
     (node) => sourceRange(node).from <= from && sourceRange(node).to >= to,
   );
   const block = parsed.tree.children[index];
+  if (!block && from === to && action.kind === 'join-backward') {
+    // Удаляем один видимый пустой абзац, не захватывая одиночный CRLF.
+    const endings = /(?:\r\n|\r(?!\n)|(?<!\r)\n){2}$/.exec(parsed.text.slice(0, from));
+    if (endings) {
+      const start = from - endings[0].length;
+      const preview = parseMarkdown(parsed.text.slice(0, start) + parsed.text.slice(from));
+      if (shape(preview.tree) === shape(parsed.tree))
+        return {
+          ok: true,
+          value: {
+            body: { changes: [{ from: start, to: from, insert: '' }] },
+            selection: { anchor: start, head: start },
+          },
+        };
+    }
+  }
   if (!block && action.kind === 'insert-text')
     return planParagraphRange(parsed, selection, action.text, lineEnding);
   if (

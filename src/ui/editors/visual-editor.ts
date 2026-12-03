@@ -116,7 +116,7 @@ class VisualEditor implements EditorInstance {
           if (this.tableNavigation(false)) return true;
           if (this.codeSelection(selection.from, selection.to))
             this.replace(selection.from, selection.to, '\n');
-          else this.paragraph({ kind: event.shiftKey ? 'hard-break' : 'split-block' }, '\n');
+          else this.paragraph({ kind: event.shiftKey ? 'hard-break' : 'split-block' });
           return true;
         }
         const selection = this.view.state.selection;
@@ -163,7 +163,7 @@ class VisualEditor implements EditorInstance {
           if (this.tableNavigation(event.shiftKey)) return true;
           if (this.codeSelection(selection.from, selection.to))
             this.replace(selection.from, selection.to, '  ');
-          else this.paragraph({ kind: event.shiftKey ? 'outdent-list' : 'indent-list' }, null);
+          else this.paragraph({ kind: event.shiftKey ? 'outdent-list' : 'indent-list' });
           return true;
         }
         if (
@@ -177,10 +177,13 @@ class VisualEditor implements EditorInstance {
             (event.key === 'Delete' &&
               selection.$from.parentOffset === selection.$from.parent.content.size))
         ) {
-          this.paragraph(
-            { kind: event.key === 'Backspace' ? 'join-backward' : 'join-forward' },
-            '',
-          );
+          const backward = event.key === 'Backspace';
+          const caret = selection.$from;
+          if (
+            caret.depth !== 1 ||
+            caret.index(0) !== (backward ? 0 : this.view.state.doc.childCount - 1)
+          )
+            this.paragraph({ kind: backward ? 'join-backward' : 'join-forward' });
           return true;
         }
         return false;
@@ -307,10 +310,9 @@ class VisualEditor implements EditorInstance {
             if (this.codeSelection(selection.from, selection.to))
               this.replace(selection.from, selection.to, '\n');
             else
-              this.paragraph(
-                { kind: event.inputType === 'insertParagraph' ? 'split-block' : 'hard-break' },
-                '\n',
-              );
+              this.paragraph({
+                kind: event.inputType === 'insertParagraph' ? 'split-block' : 'hard-break',
+              });
             return true;
           }
           if (
@@ -522,12 +524,11 @@ class VisualEditor implements EditorInstance {
     if (this.view.state.doc.resolve(from).parent.type.name === 'table_cell')
       this.replace(from, to, text);
     else if (/[\r\n]/.test(text) && !this.codeSelection(from, to))
-      this.paragraph({ kind: 'insert-text', text }, text, from, to);
+      this.paragraph({ kind: 'insert-text', text }, from, to);
     else this.replace(from, to, text);
   }
   private paragraph(
     action: StructuralAction,
-    pending: string | null,
     from = this.view.state.selection.from,
     to = this.view.state.selection.to,
   ): void {
@@ -544,6 +545,7 @@ class VisualEditor implements EditorInstance {
     if (result.ok) this.render(result.value);
     else {
       const error: CommandError = result.error;
+      const pending = action.kind === 'insert-text' ? action.text : null;
       if (pending !== null) this.composition.error = error;
       this.host.reportError(error, pending);
     }
@@ -677,8 +679,8 @@ class VisualEditor implements EditorInstance {
     const result = tx.ok ? this.host.dispatch(tx.value) : tx;
     if (result.ok) this.render(result.value);
     else {
-      this.composition.error = result.error;
-      this.host.reportError(result.error, inserted);
+      if (inserted) this.composition.error = result.error;
+      this.host.reportError(result.error, inserted || null);
     }
   }
   private commitDocument(

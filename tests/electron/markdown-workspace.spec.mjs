@@ -874,8 +874,13 @@ test('P6.2 completion: multi-paragraph replace и Delete через opaque не 
     await editor.focus();
     await editor.press('ControlOrMeta+a');
     await editor.press('Delete');
-    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('');
-    await f.page.getByRole('button', { name: 'Отбросить неподтверждённый ввод' }).click();
+    await expect(f.page.getByRole('alert')).toContainText('исходном режиме');
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
+    await expect(f.page.locator('.workspace-visual-editor p')).toHaveText(['alpha', 'beta']);
+    const dismiss = f.page.getByRole('button', { name: 'Закрыть сообщение' });
+    await expect(dismiss).toHaveCSS('border-top-style', 'solid');
+    await dismiss.click();
+    await expect(editor).toBeFocused();
     await editor.focus();
     await editor.press('ControlOrMeta+a');
     await f.page.evaluate(() => {
@@ -1909,10 +1914,8 @@ test('P6.2 containers: checkbox, IME, split task и join идут через о�
     // Different task states are incompatible: no checkbox is silently lost.
     await editor.press('Backspace');
     await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
-    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('');
-    await f.page
-      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
-      .click();
+    await expect(f.page.getByRole('alert')).toBeVisible();
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
     await f.mode(false);
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
       '- [x] alpha',
@@ -1968,18 +1971,20 @@ test('P6.2 containers: пустой task, обычные края Enter и вы�
   }
 });
 
-test('P6.2 containers: Backspace/Delete соединяют пункты, split с дочерним списком сохраняет pending', async () => {
+test('P6.2 containers: Backspace/Delete соединяют пункты, отклонённый Enter не блокирует набор', async () => {
   const source = '- alpha\r\n- beta\r\n  - child\r\n\r\nTail.\r\n',
     f = await fixture(source);
   try {
     await f.mode(true);
     const editor = await visualSelection(f, 'beta', 'start');
     await editor.press('Enter');
-    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveValue('\n');
+    await expect(f.page.getByRole('alert')).toBeVisible();
+    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
     await expect(f.page.locator('.workspace-visual-editor li ul li')).toHaveText('child');
-    await f.page
-      .getByRole('button', { name: 'Отбросить неподтверждённый ввод', exact: true })
-      .click();
+    await f.page.keyboard.insertText('X');
+    await expect(f.page.locator('.workspace-visual-editor li p').nth(1)).toHaveText('Xbeta');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await visualSelection(f, 'child', 'start');
     await editor.press('Backspace');
     await expect(f.page.locator('.workspace-visual-editor li p')).toHaveText([
@@ -2004,6 +2009,33 @@ test('P6.2 containers: Backspace/Delete соединяют пункты, split �
       '',
     ]);
     expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: Backspace снимает пустой абзац после Enter и не мешает печатать у края документа', async () => {
+  const f = await fixture('# Title\r\n\r\nalpha');
+  try {
+    await f.mode(true);
+    const editor = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await editor.press('ControlOrMeta+Home');
+    await editor.press('Backspace');
+    await expect(editor.locator('h1')).toHaveText('Title');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await visualSelection(f, 'alpha', 'end');
+    await editor.press('Delete');
+    await editor.press('Enter');
+    const paragraphs = editor.locator('p');
+    await expect(paragraphs).toHaveText(['alpha', '']);
+    await editor.press('Backspace');
+    await expect(paragraphs).toHaveText(['alpha']);
+    await f.page.keyboard.insertText('X');
+    await expect(paragraphs).toHaveText(['alphaX']);
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toBe('# Title\r\n\r\nalphaX');
   } finally {
     await f.cleanup();
   }

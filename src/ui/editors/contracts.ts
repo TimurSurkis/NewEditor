@@ -9,6 +9,14 @@ import type {
 import type { CommandError, DocumentAssets } from '../../application';
 import type { ParsedMarkdown } from '../../formats';
 export type EditorMode = 'source' | 'visual';
+export interface EditorScroll {
+  readonly top: number;
+  readonly left: number;
+  readonly sourceSnapshot?: {
+    readonly revision: number;
+    readonly effect: StateEffect<unknown>;
+  };
+}
 export interface EditorFrame {
   readonly sessionId: SessionId;
   readonly state: EditState;
@@ -24,7 +32,7 @@ export interface EditorHost {
   redo(): Result<EditorFrame, CommandError>;
   selectionChanged(selection: SourceSelection): void;
   compositionChanged(active: boolean): void;
-  scrollChanged?(mode: EditorMode, position: { readonly top: number; readonly left: number }): void;
+  scrollChanged?(mode: EditorMode, position: EditorScroll): void;
   reportError(error: CommandError, pendingInput: string | null): void;
   requestSource(selection: SourceSelection): void;
   importImage?(files: FileList, selection: SourceSelection | null): void;
@@ -36,11 +44,12 @@ export interface EditorInstance {
   focus(): void;
   revealSelection?(): void;
   setVisible?(visible: boolean): void;
-  getScroll?(): { readonly top: number; readonly left: number };
-  setScroll?(position: { readonly top: number; readonly left: number }): void;
+  getScroll?(): EditorScroll;
+  setScroll?(position: EditorScroll): void;
   destroy(): void;
 }
 export interface EditorFactory {
   readonly mode: EditorMode;
   mount(element: HTMLElement, host: EditorHost, initial: EditorFrame): EditorInstance;
 }
+import type { StateEffect } from '@codemirror/state';

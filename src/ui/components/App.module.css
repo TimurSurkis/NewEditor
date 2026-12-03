@@ -7,6 +7,7 @@
   --surface: #f5f6f8;
   --hover: #e9edf3;
   --border: #dfe3e9;
+  --control-border: #7d899b;
   --ink: #202630;
   --muted: #596474;
   --accent: #285db2;
@@ -45,6 +46,7 @@
     --surface: #191d24;
     --hover: #303846;
     --border: #3a424f;
+    --control-border: #718198;
     --ink: #e5e9f0;
     --muted: #b7c1d0;
     --accent: #91b9ff;

@@ -145,18 +145,35 @@ export function SourcePanel({
         </section>
       )}
       {state.error && (
-        <section role="alert">
-          <p>{state.error}</p>
+        <section role="alert" className="editor-notice">
+          <div className="editor-notice-heading">
+            <p>{state.error}</p>
+            {state.pending === null && (
+              <button
+                onClick={() => {
+                  editor.dismissError(id);
+                  editor.focusDocument(id);
+                }}
+              >
+                Закрыть сообщение
+              </button>
+            )}
+          </div>
           {state.pending !== null && (
-            <>
+            <div className="editor-notice-input">
               <label>
                 Неподтверждённый ввод
                 <textarea aria-label="Неподтверждённый ввод" readOnly value={state.pending} />
               </label>
-              <button onClick={() => editor.discardPending(id)}>
+              <button
+                onClick={() => {
+                  editor.discardPending(id);
+                  editor.focusDocument(id);
+                }}
+              >
                 Отбросить неподтверждённый ввод
               </button>
-            </>
+            </div>
           )}
         </section>
       )}

@@ -44,6 +44,35 @@
   opacity: 0.48;
 }
 
+.workspace
+  :is(
+    .editor-notice,
+    .workspace-notice,
+    .workspace-errors,
+    .workspace-conflict,
+    .source-search,
+    .workspace-empty-actions,
+    dialog
+  )
+  button {
+  border: 1px solid var(--control-border);
+  background: var(--paper);
+}
+
+.workspace
+  :is(
+    .editor-notice,
+    .workspace-notice,
+    .workspace-errors,
+    .workspace-conflict,
+    .source-search,
+    .workspace-empty-actions,
+    dialog
+  )
+  button:not(:disabled):hover {
+  background: var(--hover);
+}
+
 .workspace :is(input:not([type='checkbox']), textarea) {
   min-width: 0;
   border: 1px solid var(--border);
@@ -272,6 +301,28 @@
   margin: 4px 0;
 }
 
+.editor-notice-heading,
+.editor-notice-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+
+.editor-notice-heading p {
+  margin: 0;
+}
+
+.editor-notice-input {
+  align-items: end;
+  margin-top: 6px;
+}
+
+.editor-notice-input label {
+  display: grid;
+  gap: 4px;
+}
+
 .workspace-notice button {
   font-weight: 600;
 }
@@ -495,10 +546,6 @@
   background: var(--paper);
   color: var(--ink);
   box-shadow: 0 18px 60px rgb(0 0 0 / 24%);
-}
-
-.workspace dialog button {
-  background: var(--surface);
 }
 
 .workspace dialog h2 {

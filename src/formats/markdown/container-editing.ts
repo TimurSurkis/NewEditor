@@ -4,7 +4,7 @@ import type { Nodes, List, ListItem } from 'mdast';
 import type { MarkdownCommandError, MarkdownPlan } from './basic-formatting';
 import { descendants, markdownAction, parseMarkdown, sourceRange } from './markdown';
 import type { ParsedMarkdown } from './markdown';
-import { planParagraphEdit } from './paragraph-editing';
+import { planParagraphEdit, visibleEdge } from './paragraph-editing';
 import type { ParagraphAction } from './paragraph-editing';
 
 export type ContainerAction =
@@ -448,7 +448,7 @@ export function planContainerEdit(
   // CommonMark treats an empty nested '-' as a Setext underline. The editing
   // command deliberately recognises the unfinished item from source, not AST.
   if (
-    action.kind === 'split-block' &&
+    (action.kind === 'split-block' || action.kind === 'join-backward') &&
     from === to &&
     item &&
     list &&
@@ -645,7 +645,25 @@ export function planContainerEdit(
         if (n.children.length > 1)
           return reject('Выход пункта с дочерними блоками требует исходный режим');
         const index = list.children.indexOf(n);
-        changes.push({ from: m.at, to: m.end, insert: index > 0 ? lineEnding : '' });
+        const previous =
+          list.children[index - 1] ?? parsed.tree.children[parsed.tree.children.indexOf(list) - 1];
+        const adjacent = (from: number, to: number) =>
+          /^[ \t]*(?:\r\n|\r|\n)[ \t]*$/.test(parsed.text.slice(from, to));
+        const end = sourceRange(n).to;
+        const next = list.children[index + 1];
+        changes.push({
+          from: m.at,
+          to: m.end,
+          insert: previous && adjacent(sourceRange(previous).to, m.at) ? lineEnding : '',
+        });
+        if (m.end < end) {
+          for (const line of lines(parsed.text, m.end, end).slice(1)) {
+            const width = Math.min(m.width, /^ */.exec(line.raw)![0].length);
+            if (width) changes.push({ from: line.at, to: line.at + width, insert: '' });
+          }
+          if (list.ordered && next && adjacent(end, sourceRange(next).from))
+            changes.push({ from: end, to: end, insert: lineEnding });
+        }
         if (m.task && !parsed.text.slice(m.end, sourceRange(n).to).trim())
           removedEmptyTaskText += visible(n);
       } else {
@@ -693,16 +711,22 @@ export function planContainerEdit(
     if (action.kind === 'split-block' && !raw.trim())
       return planContainerEdit(parsed, selection, { kind: 'outdent-list' }, lineEnding);
     const paragraph = item.children[0];
-    if (!paragraph || paragraph.type !== 'paragraph' || /[\r\n]/.test(raw)) return reject();
     if (action.kind === 'join-backward' || action.kind === 'join-forward') {
       const backward = action.kind === 'join-backward';
-      if (from !== to || from !== (backward ? m.end : end)) return reject();
+      const edge = backward ? m.end : end;
+      if (
+        from !== to ||
+        (from !== edge && (!paragraph || from !== visibleEdge(parsed, paragraph, !backward)))
+      )
+        return reject();
+      const outdent = () =>
+        planContainerEdit(parsed, selection, { kind: 'outdent-list' }, lineEnding);
+      if (backward && (!paragraph || /[\r\n]/.test(raw))) return outdent();
+      if (!paragraph || paragraph.type !== 'paragraph' || /[\r\n]/.test(raw)) return reject();
       const index = list.children.indexOf(item),
         other = list.children[index + (backward ? -1 : 1)];
       if (!other)
-        return backward
-          ? planContainerEdit(parsed, selection, { kind: 'outdent-list' }, lineEnding)
-          : { ok: true, value: { body: { changes: [] }, selection } };
+        return backward ? outdent() : { ok: true, value: { body: { changes: [] }, selection } };
       const om = marker(parsed, other);
       if (
         !om ||
@@ -712,7 +736,9 @@ export function planContainerEdit(
         m.task !== om.task ||
         (m.task && m.checked !== om.checked)
       )
-        return reject('Соединяются только совместимые пункты без дочерних блоков');
+        return backward
+          ? outdent()
+          : reject('Соединяются только совместимые пункты без дочерних блоков');
       const left = backward ? other : item,
         rm = backward ? m : om;
       const leftEnd = sourceRange(left).to;
@@ -727,6 +753,7 @@ export function planContainerEdit(
         leftEnd,
       );
     }
+    if (!paragraph || paragraph.type !== 'paragraph' || /[\r\n]/.test(raw)) return reject();
     // Delegate inline splitting to the existing checked fragment planner.
     const local = parseMarkdown(raw),
       localSelection = { anchor: selection.anchor - m.end, head: selection.head - m.end };

@@ -46,6 +46,8 @@ export interface EditorInstance {
   setVisible?(visible: boolean): void;
   getScroll?(): EditorScroll;
   setScroll?(position: EditorScroll): void;
+  getScrollAnchor?(): number;
+  setScrollAnchor?(offset: number): void;
   destroy(): void;
 }
 export interface EditorFactory {

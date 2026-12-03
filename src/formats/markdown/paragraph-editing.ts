@@ -2,7 +2,7 @@ import { preferredLineEnding, validBoundary, validSelection, validateSnapshot } 
 import type { Result, SourceSelection } from '../../core';
 import type { MarkdownCommandError, MarkdownPlan } from './basic-formatting';
 import { descendants, parseMarkdown, sourceRange, visualInsert } from './markdown';
-import type { Nodes } from 'mdast';
+import type { Nodes, Paragraph } from 'mdast';
 import type { ParsedMarkdown } from './markdown';
 import { mapText } from './source-map';
 
@@ -53,7 +53,7 @@ function contentRange(node: Nodes) {
   if (!('children' in node) || !node.children.length) return null;
   return { from: sourceRange(node.children[0]!).from, to: sourceRange(node.children.at(-1)!).to };
 }
-function visibleEdge(parsed: ParsedMarkdown, node: Nodes, end: boolean): number {
+export function visibleEdge(parsed: ParsedMarkdown, node: Nodes, end: boolean): number {
   if ('children' in node && node.children.length)
     return visibleEdge(parsed, end ? node.children.at(-1)! : node.children[0]!, end);
   const range = sourceRange(node);
@@ -158,6 +158,68 @@ function visibleBoundary(parsed: ParsedMarkdown, node: Nodes, at: number): boole
       (range.from === at || range.to === at)
     );
   });
+}
+
+export function planSelectedHeading(
+  parsed: ParsedMarkdown,
+  block: Paragraph,
+  selection: SourceSelection,
+  level: number,
+): Result<MarkdownPlan, MarkdownCommandError> | null {
+  const index = parsed.tree.children.indexOf(block);
+  if (index < 0) return null;
+  const from = Math.min(selection.anchor, selection.head);
+  const to = Math.max(selection.anchor, selection.head);
+  const content = contentRange(block)!;
+  if (from <= visibleEdge(parsed, block, false) && to >= visibleEdge(parsed, block, true))
+    return null;
+  if (!visibleBoundary(parsed, block, from) || !visibleBoundary(parsed, block, to))
+    return unsupported();
+
+  const before = fragment(parsed, block.children, content.from, from);
+  const selected = fragment(parsed, block.children, from, to);
+  const after = fragment(parsed, block.children, to, content.to);
+  if (!before || !selected?.visible.trim() || !after) return unsupported();
+  const eol = preferredLineEnding(parsed.text);
+  const prefix = `${'#'.repeat(level)} `;
+  const title = selected.source.replace(/[ \t]*(?:\r\n|\r|\n)[ \t]*/g, ' ');
+  const range = sourceRange(block);
+  const left = before.source ? before.source + eol + eol : '';
+  const right = after.source ? eol + eol + after.source : '';
+  const insert = left + prefix + title + right + parsed.text.slice(content.to, range.to);
+  const preview = parseMarkdown(
+    parsed.text.slice(0, range.from) + insert + parsed.text.slice(range.to),
+  );
+  const parts = preview.tree.children.slice(index, index + 1 + Number(!!left) + Number(!!right));
+  const [heading] = parts.slice(left ? 1 : 0);
+  const expectedText = selected.visible.replace(/\n/g, ' ');
+  if (
+    descendants(block).some((node) => {
+      const span = sourceRange(node);
+      return node.type === 'break' && span.from < to && span.to > from;
+    }) ||
+    heading?.type !== 'heading' ||
+    heading.depth !== level ||
+    visible(heading) !== expectedText ||
+    (left && (parts[0]?.type !== 'paragraph' || visible(parts[0]) !== before.visible)) ||
+    (right && (parts.at(-1)?.type !== 'paragraph' || visible(parts.at(-1)!) !== after.visible)) ||
+    shape(preview.tree.children.filter((_, at) => at < index || at >= index + parts.length)) !==
+      shape(parsed.tree.children.filter((_, at) => at !== index))
+  )
+    return unsupported('Не удалось выделить заголовок без изменения соседней разметки');
+
+  const titleFrom = range.from + left.length + prefix.length;
+  const titleTo = titleFrom + title.length;
+  return {
+    ok: true,
+    value: {
+      body: { changes: [{ ...range, insert }] },
+      selection:
+        selection.anchor <= selection.head
+          ? { anchor: titleFrom, head: titleTo }
+          : { anchor: titleTo, head: titleFrom },
+    },
+  };
 }
 
 function planParagraphRange(
@@ -274,7 +336,7 @@ export function planParagraphEdit(
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
   if (
-    action.kind === 'split-block' &&
+    (action.kind === 'split-block' || action.kind === 'hard-break') &&
     from === to &&
     !parsed.tree.children.some(
       (node) => sourceRange(node).from <= from && sourceRange(node).to >= to,
@@ -365,6 +427,27 @@ export function planParagraphEdit(
   const content = contentRange(block);
   if (!content || !visibleBoundary(parsed, block, from) || !visibleBoundary(parsed, block, to))
     return unsupported();
+  if (
+    from === to &&
+    from === visibleEdge(parsed, block, false) &&
+    (action.kind === 'hard-break' || (action.kind === 'split-block' && block.type === 'heading'))
+  ) {
+    const start = sourceRange(block).from - (block.position!.start.column - 1);
+    const previous = parsed.tree.children[index - 1];
+    const gap = parsed.text.slice(previous ? sourceRange(previous).to : 0, start);
+    const odd = (gap.match(/\r\n|\r|\n/g)?.length ?? 0) % 2 === 1;
+    const insert = lineEnding + lineEnding;
+    const preview = parseMarkdown(parsed.text.slice(0, start) + insert + parsed.text.slice(start));
+    if (shape(preview.tree) !== shape(parsed.tree)) return unsupported();
+    const caret = start + (odd ? lineEnding.length : 0);
+    return {
+      ok: true,
+      value: {
+        body: { changes: [{ from: start, to: start, insert }] },
+        selection: { anchor: caret, head: caret },
+      },
+    };
+  }
   const joining = action.kind === 'join-backward' || action.kind === 'join-forward';
   const before = joining
       ? { source: '', visible: '' }
@@ -413,7 +496,13 @@ export function planParagraphEdit(
     caret = start + left.source.length + leftTail.length;
     replaced = 2;
     expected = [{ type: 'paragraph', text: left.visible + leftTail + right.visible }];
-  } else if (action.kind === 'split-block') {
+  } else if (
+    action.kind === 'split-block' ||
+    (action.kind === 'hard-break' &&
+      block.type === 'paragraph' &&
+      from === to &&
+      to === visibleEdge(parsed, block, true))
+  ) {
     insert = prefix + before.source + eol + eol + after.source + tail;
     caret = start + prefix.length + before.source.length + eol.length * 2;
     expected = [

@@ -1,4 +1,10 @@
-import { EditorState, TextSelection, NodeSelection, AllSelection } from 'prosemirror-state';
+import {
+  EditorState,
+  Selection,
+  TextSelection,
+  NodeSelection,
+  AllSelection,
+} from 'prosemirror-state';
 import { EditorView } from 'prosemirror-view';
 import type { Node as PMNode } from 'prosemirror-model';
 import {
@@ -767,7 +773,15 @@ class VisualEditor implements EditorInstance {
             this.projection.doc.resolve(anchor),
             this.projection.doc.resolve(head),
           );
-    this.view.updateState(EditorState.create({ doc: this.projection.doc, selection }));
+    let transaction = this.view.state.tr;
+    if (!transaction.doc.eq(this.projection.doc))
+      transaction = transaction.replaceWith(
+        0,
+        transaction.doc.content.size,
+        this.projection.doc.content,
+      );
+    transaction = transaction.setSelection(Selection.fromJSON(transaction.doc, selection.toJSON()));
+    this.view.updateState(this.view.state.apply(transaction));
     this.previews?.setDocument(frame.state.document.location, frame.state.document.sourceRevision);
   }
   flush() {
@@ -788,6 +802,23 @@ class VisualEditor implements EditorInstance {
   setScroll(position: { readonly top: number; readonly left: number }): void {
     this.view.dom.scrollTop = position.top;
     this.view.dom.scrollLeft = position.left;
+  }
+  getScrollAnchor(): number {
+    const scroller = this.view.dom;
+    if (scroller.scrollTop === 0) return 0;
+    const rect = scroller.getBoundingClientRect();
+    const left = rect.left + parseFloat(getComputedStyle(scroller).paddingLeft) + 1;
+    const hit = this.view.posAtCoords({ left, top: rect.top + 1 });
+    return hit ? toSource(this.projection, hit.pos) : 0;
+  }
+  setScrollAnchor(offset: number): void {
+    const scroller = this.view.dom;
+    if (offset === 0) {
+      scroller.scrollTop = 0;
+      return;
+    }
+    const coords = this.view.coordsAtPos(toVisual(this.projection, offset));
+    scroller.scrollTop += coords.top - scroller.getBoundingClientRect().top;
   }
   setVisible(visible: boolean): void {
     this.previews?.setVisible(visible);

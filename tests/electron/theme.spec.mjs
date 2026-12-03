@@ -53,9 +53,9 @@ test('Системная тема меняет фон рабочего окна 
     await expect(page.getByText('Прототип Markdown', { exact: true })).toHaveCount(0);
     await expect(page.getByText(/SQLite готова/)).toHaveCount(0);
     await expect(page.getByRole('button', { name: 'Вставить таблицу…' })).toBeHidden();
-    await toolbar.getByText('Вставка', { exact: true }).click();
+    await toolbar.getByText('Таблица', { exact: true }).click();
     await expect(page.getByRole('button', { name: 'Вставить таблицу…' })).toBeInViewport();
-    await toolbar.getByText('Вставка', { exact: true }).press('Escape');
+    await toolbar.getByText('Таблица', { exact: true }).press('Escape');
     await page.getByRole('button', { name: 'Визуальный режим', exact: true }).click();
     const visual = page.locator('.workspace-visual-editor .ProseMirror');
     await expect(visual).toBeVisible();

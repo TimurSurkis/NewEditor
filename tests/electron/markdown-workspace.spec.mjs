@@ -215,7 +215,7 @@ test('P6.2 increment: режимы/история двух MD изолирова
   }
 });
 
-test('P6.5: прокрутка visual сохраняется по вкладкам и режимам, поиск видит дальний блок', async () => {
+test('P6.5: прокрутка visual сохраняется по вкладкам, поиск видит дальний блок', async () => {
   const source = Array.from({ length: 180 }, (_, i) => `Абзац ${i} marker${i}`).join('\n\n');
   const f = await fixture(source);
   const visual = f.page.locator('.workspace-visual-editor .ProseMirror');
@@ -224,9 +224,6 @@ test('P6.5: прокрутка visual сохраняется по вкладка
     await visual.evaluate((element) => (element.scrollTop = 1000));
     const first = await visual.evaluate((element) => element.scrollTop);
     expect(first).toBeGreaterThan(900);
-    await f.mode(false);
-    await f.mode(true);
-    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBe(first);
     const other = join(f.folder, 'Second.md');
     await writeFile(other, source);
     await f.choose(other);
@@ -248,7 +245,36 @@ test('P6.5: прокрутка visual сохраняется по вкладка
   }
 });
 
-test('P6.5: исходная прокрутка независима по вкладкам и сохраняется при смене режима', async () => {
+test('Visual: Enter и заголовок сохраняют прокрутку длинного документа', async () => {
+  const source = Array.from({ length: 180 }, (_, i) => `Абзац ${i} marker${i}`).join('\n\n');
+  const f = await fixture(source);
+  try {
+    await f.mode(true);
+    const visual = f.page.locator('.workspace-visual-editor .ProseMirror');
+    await visual.locator('p').nth(140).click();
+    await visual.press('End');
+    const before = await visual.evaluate((element) => element.scrollTop);
+    expect(before).toBeGreaterThan(1000);
+    await visual.press('Enter');
+    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
+    await f.page.keyboard.insertText('Новый раздел');
+    await f.page.getByRole('combobox', { name: 'Стиль блока Markdown' }).selectOption('2');
+    await expect(visual.locator('h2', { hasText: 'Новый раздел' })).toBeVisible();
+    await expect.poll(() => visual.evaluate((element) => element.scrollTop)).toBeGreaterThan(1000);
+    const withinEditor = await visual
+      .locator('h2', { hasText: 'Новый раздел' })
+      .evaluate((heading) => {
+        const bounds = heading.getBoundingClientRect();
+        const editor = heading.closest('.ProseMirror').getBoundingClientRect();
+        return bounds.top >= editor.top && bounds.bottom <= editor.bottom;
+      });
+    expect(withinEditor).toBe(true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('P6.5: исходная прокрутка независима по вкладкам', async () => {
   const source = Array.from({ length: 240 }, (_, i) => `Абзац ${i} marker${i}`).join('\n\n');
   const f = await fixture(source);
   try {
@@ -258,12 +284,6 @@ test('P6.5: исходная прокрутка независима по вкл
     await f.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
     const first = await scrollTop();
     expect(first).toBeGreaterThan(900);
-    await f.page
-      .getByRole('button', { name: 'Визуальный режим', exact: true })
-      .evaluate((el) => el.click());
-    await expect(f.page.locator('.workspace-visual-editor .ProseMirror')).toBeVisible();
-    await f.mode(false);
-    await expect.poll(async () => Math.abs((await scrollTop()) - first)).toBeLessThan(50);
     const other = join(f.folder, 'Second.md');
     await writeFile(other, source);
     await f.choose(other);
@@ -281,6 +301,44 @@ test('P6.5: исходная прокрутка независима по вкл
     await expect(f.page.locator('.cm-line', { hasText: 'marker220' })).toBeInViewport();
     await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
     expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Markdown: переключение режимов переносит видимый фрагмент, а не число пикселей', async () => {
+  const source = Array.from({ length: 180 }, (_, i) => `# Раздел ${i}\n\nТекст ${i}.`).join('\n\n');
+  const f = await fixture(source);
+  const visual = f.page.locator('.workspace-visual-editor .ProseMirror');
+  const scroller = f.page.locator('.workspace-source-editor .cm-scroller');
+  const nearTop = (line, selector) =>
+    line.evaluate((element, selector) => {
+      const top = element.getBoundingClientRect().top;
+      const edge = element.closest(selector).getBoundingClientRect().top;
+      return Math.abs(top - edge) < 70;
+    }, selector);
+  try {
+    await f.mode(true);
+    await visual.getByRole('heading', { name: 'Раздел 55', exact: true }).evaluate((heading) => {
+      const editor = heading.closest('.ProseMirror');
+      editor.scrollTop += heading.getBoundingClientRect().top - editor.getBoundingClientRect().top;
+    });
+    await f.mode(false);
+    await expect
+      .poll(() => nearTop(scroller.getByText('# Раздел 55', { exact: true }), '.cm-scroller'))
+      .toBe(true);
+    const heading = scroller.getByText('# Раздел 60', { exact: true });
+    await heading.evaluate((line) => {
+      const editor = line.closest('.cm-scroller');
+      editor.scrollTop += line.getBoundingClientRect().top - editor.getBoundingClientRect().top;
+    });
+    await f.mode(true);
+    await expect
+      .poll(() =>
+        nearTop(visual.getByRole('heading', { name: 'Раздел 60', exact: true }), '.ProseMirror'),
+      )
+      .toBe(true);
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
   } finally {
     await f.cleanup();
   }
@@ -1911,11 +1969,13 @@ test('P6.2 containers: checkbox, IME, split task и join идут через о�
     await editor.press('Enter');
     await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
     await expect(f.page.getByRole('checkbox', { name: 'Задача' }).nth(1)).not.toBeChecked();
-    // Different task states are incompatible: no checkbox is silently lost.
+    // Different task states cannot merge. Backspace lifts only the current item.
     await editor.press('Backspace');
+    await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(2);
+    await expect(editor.locator(':scope > p')).toHaveText('beta');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Правка', 'Отменить');
     await expect(f.page.getByRole('checkbox', { name: 'Задача' })).toHaveCount(3);
-    await expect(f.page.getByRole('alert')).toBeVisible();
-    await expect(f.page.getByLabel('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
     await f.mode(false);
     await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
       '- [x] alpha',
@@ -2009,6 +2069,85 @@ test('P6.2 containers: Backspace/Delete соединяют пункты, отк�
       '',
     ]);
     expect(await readFile(f.path, 'utf8')).toBe(source);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: Backspace снимает маркер первого нумерованного и пустого пункта', async () => {
+  const source = 'До\r\n\r\n1. **Первый**\r\n2. Второй\r\n3. \r\n\r\nПосле\r\n';
+  const f = await fixture(source);
+  try {
+    await f.mode(true);
+    const editor = await visualSelection(f, 'Первый', 'start');
+    await editor.press('Backspace');
+    await expect(editor.locator(':scope > p strong')).toHaveText('Первый');
+    await expect(editor.locator('li')).toHaveText(['Второй', '']);
+    await editor.locator('li p').last().click();
+    await editor.press('Backspace');
+    await expect(editor.locator('li')).toHaveText(['Второй']);
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const saved = await readFile(f.path, 'utf8');
+    expect(saved).toContain('\r\n\r\n**Первый**\r\n\r\n2. Второй\r\n');
+    expect(saved).not.toContain('3.');
+    expect(saved.endsWith('\r\nПосле\r\n')).toBe(true);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: выделение внутри абзаца становится заголовком, мягкие переносы не мешают', async () => {
+  const f = await fixture('До **выделенный текст** после\r\n\r\nДлинная\r\nстрока\r\n');
+  try {
+    await f.mode(true);
+    const level = f.page.getByRole('combobox', { name: 'Стиль блока Markdown' });
+    const editor = await visualSelection(f, 'выделенный текст');
+    await level.selectOption('2');
+    await expect(editor.locator('h2 strong')).toHaveText('выделенный текст');
+    await expect(editor.locator('p')).toHaveText(['До', 'после', 'Длинная строка']);
+    await editor.getByText('Длинная строка').click();
+    await level.selectOption('3');
+    await expect(editor.locator('h3')).toHaveText('Длинная строка');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const saved = await readFile(f.path, 'utf8');
+    expect(saved).toContain('\r\n\r\n## **выделенный текст**\r\n\r\n');
+    expect(saved).toContain('\r\n\r\n### Длинная строка\r\n');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: Enter и Shift+Enter перед заголовком, Shift+Enter внутри и на краю абзаца', async () => {
+  const f = await fixture('До\r\n## **Раздел** ##\r\n\r\nТекст в абзаце\r\n');
+  try {
+    await f.mode(true);
+    for (const key of ['Enter', 'Shift+Enter']) {
+      const editor = await visualSelection(f, 'Раздел', 'start');
+      await editor.press(key);
+      await expect(editor.locator('p')).toHaveText(['До', '', 'Текст в абзаце']);
+      await expect(editor.locator('h2 strong')).toHaveText('Раздел');
+      await f.page.keyboard.insertText('Вставка');
+      await expect(editor.locator('p')).toHaveText(['До', 'Вставка', 'Текст в абзаце']);
+      await clickCommand(f.page, 'Правка', 'Отменить');
+      await clickCommand(f.page, 'Правка', 'Отменить');
+    }
+    const editor = await visualSelection(f, 'Текст', 'end');
+    await editor.press('Shift+Enter');
+    await expect(editor.locator('p').last().locator('br').first()).not.toHaveClass(
+      'ProseMirror-trailingBreak',
+    );
+    await visualSelection(f, 'абзаце', 'end');
+    await editor.press('Shift+Enter');
+    await f.page.keyboard.insertText('Следующий');
+    await expect(editor.locator('p').last()).toHaveText('Следующий');
+    await expect(f.page.getByRole('alert')).toHaveCount(0);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    expect(await readFile(f.path, 'utf8')).toContain('\r\n## **Раздел** ##\r\n');
   } finally {
     await f.cleanup();
   }
@@ -2322,11 +2461,11 @@ test('P6.2 tables: диалог 1×1 и ввод пустых header/data, от�
   try {
     await f.mode(true);
     await visualSelection(f, 'Before.');
-    await clickCommand(f.page, 'Вставка', 'Вставить таблицу…');
+    await clickCommand(f.page, 'Таблица', 'Вставить таблицу…');
     await expect(f.page.getByRole('dialog', { name: 'Создание таблицы' })).toBeVisible();
     await f.page.getByRole('button', { name: 'Отмена', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor table')).toHaveCount(0);
-    await clickCommand(f.page, 'Вставка', 'Вставить таблицу…');
+    await clickCommand(f.page, 'Таблица', 'Вставить таблицу…');
     await f.page.getByRole('button', { name: 'Создать таблицу', exact: true }).click();
     await expect(f.page.locator('.workspace-visual-editor th')).toHaveText('');
     await f.page.keyboard.insertText('Header');
@@ -2339,6 +2478,15 @@ test('P6.2 tables: диалог 1×1 и ввод пустых header/data, от�
     expect(await readFile(f.path, 'utf8')).toBe(
       'Before.\r\n\r\n| Header |\r\n| --- |\r\n| data\\|x |\r\n\r\nTail.\r\n',
     );
+    await createDocument(f.page, 'Markdown');
+    await clickCommand(f.page, 'Таблица', 'Вставить таблицу…');
+    await f.page.getByRole('spinbutton', { name: 'Столбцов' }).fill('2');
+    await f.page.getByRole('button', { name: 'Создать таблицу', exact: true }).click();
+    await expect(f.page.locator('.workspace-source-editor .cm-line')).toHaveText([
+      '|  |  |',
+      '| --- | --- |',
+      '|  |  |',
+    ]);
   } finally {
     await f.cleanup();
   }

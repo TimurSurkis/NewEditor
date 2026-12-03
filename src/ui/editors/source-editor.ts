@@ -261,6 +261,24 @@ class SourceEditor implements EditorInstance {
       write: ({ left, top }) => this.view.scrollDOM.scrollTo(left, top),
     });
   }
+  getScrollAnchor(): number {
+    const scroller = this.view.scrollDOM;
+    if (scroller.scrollTop === 0) return 0;
+    const rect = scroller.getBoundingClientRect();
+    const content = this.view.contentDOM;
+    const left =
+      content.getBoundingClientRect().left + parseFloat(getComputedStyle(content).paddingLeft);
+    const position =
+      this.view.posAtCoords({ x: Math.max(rect.left, left) + 1, y: rect.top + 1 }) ??
+      this.view.lineBlockAtHeight(rect.top - this.view.documentTop).from;
+    return this.sourceMap(this.frame.state.document.text).boundaries[position] ?? 0;
+  }
+  setScrollAnchor(offset: number): void {
+    const position = sourceToText(this.sourceMap(this.frame.state.document.text), offset);
+    this.view.dispatch({
+      effects: EditorView.scrollIntoView(position, { y: 'start', yMargin: 0 }),
+    });
+  }
   revealSelection(): void {
     this.view.dispatch({ effects: EditorView.scrollIntoView(this.view.state.selection.main.head) });
   }

@@ -5,6 +5,7 @@ import type { ParsedMarkdown } from './markdown';
 import { mapText } from './source-map';
 import { codeSourceMap } from './code-editing';
 import { planMixedInline } from './inline-editing';
+import { planSelectedHeading } from './paragraph-editing';
 
 export type InlineStyle = 'strong' | 'emphasis' | 'strike' | 'code';
 export type BasicMarkdownAction =
@@ -93,6 +94,7 @@ export function planBasicMarkdown(
   parsed: ParsedMarkdown,
   selection: SourceSelection,
   action: BasicMarkdownAction,
+  visual = false,
 ): Result<MarkdownPlan, MarkdownCommandError> {
   const text = parsed.text;
   if (!validSelection(text, selection))
@@ -206,12 +208,59 @@ export function planBasicMarkdown(
     return rejected();
   if (action.kind === 'heading') {
     if (block.type !== 'paragraph' && block.type !== 'heading') return rejected();
+    if (visual && block.type === 'paragraph' && action.level > 0 && from !== to) {
+      const selected = planSelectedHeading(parsed, block, selection, action.level);
+      if (selected) return selected;
+    }
     const range = sourceRange(block),
       raw = text.slice(range.from, range.to);
-    const setext = /(?:\r\n|\r|\n)[ \t]*(?:=+|-+)[ \t]*$/.exec(raw);
+    const setext = block.type === 'heading' && /(?:\r\n|\r|\n)[ \t]*(?:=+|-+)[ \t]*$/.exec(raw);
     const first = setext ? raw.slice(0, setext.index) : raw;
-    if (/[\r\n]/.test(first))
-      return rejected('Многострочный заголовок пока изменяется в исходном режиме');
+    if (/[\r\n]/.test(first)) {
+      if (!visual) return rejected('Многострочный заголовок пока изменяется в исходном режиме');
+      if (action.level === 0 && block.type === 'paragraph')
+        return { ok: true, value: { body: { changes: [] }, selection } };
+      const index = parsed.tree.children.indexOf(block);
+      if (index < 0) return rejected();
+      const breaks = /[ \t]*(?:\r\n|\r|\n)[ \t]*/g;
+      const prefix = action.level ? `${'#'.repeat(action.level)} ` : '';
+      const insert = prefix + (action.level ? first.replace(breaks, ' ') : first);
+      const preview = parseMarkdown(text.slice(0, range.from) + insert + text.slice(range.to));
+      const shape = (node: unknown, normalize = false) =>
+        JSON.stringify(node, (key, value: unknown) => {
+          if (key === 'position') return undefined;
+          if (normalize && key === 'value' && typeof value === 'string')
+            return value.replace(/\r\n|\r|\n/g, ' ');
+          return value;
+        });
+      const expected = [...parsed.tree.children];
+      expected[index] = action.level
+        ? { type: 'heading', depth: action.level, children: block.children }
+        : { type: 'paragraph', children: block.children };
+      if (
+        shape(expected[index], action.level > 0) !== shape(preview.tree.children[index]) ||
+        shape(expected.filter((_, at) => at !== index)) !==
+          shape(preview.tree.children.filter((_, at) => at !== index))
+      )
+        return rejected('Не удалось преобразовать блок без изменения его разметки');
+
+      const endings = action.level ? [...first.matchAll(breaks)] : [];
+      const map = (at: number) => {
+        const offset = Math.min(first.length, at - range.from);
+        const removed = endings.reduce(
+          (sum, match) => sum + Math.max(0, Math.min(offset - match.index, match[0].length) - 1),
+          0,
+        );
+        return range.from + prefix.length + offset - removed;
+      };
+      return {
+        ok: true,
+        value: {
+          body: { changes: [{ ...range, insert }] },
+          selection: { anchor: map(selection.anchor), head: map(selection.head) },
+        },
+      };
+    }
     const opening =
       block.type === 'heading' && !setext ? (/^#{1,6}(?:[ \t]+|$)/.exec(first)?.[0] ?? '') : '';
     const content = opening ? first.slice(opening.length).replace(/[ \t]+#+[ \t]*$/, '') : first;

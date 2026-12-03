@@ -796,13 +796,14 @@ export class WorkspaceEditor {
     }
     this.refresh(entry, false);
   }
+  private switchViewport(entry: Entry, mode: EditorMode): void {
+    const anchor = entry.view.mode !== mode ? entry.instance?.getScrollAnchor?.() : undefined;
+    this.setMode(entry, mode);
+    entry.instance?.focus();
+    if (anchor !== undefined) entry.instance?.setScrollAnchor?.(anchor);
+  }
   switchMode(id: string, mode: EditorMode): Promise<void> {
-    if (mode === 'source')
-      return this.run(id, (entry) => {
-        this.setMode(entry, mode);
-        entry.instance?.focus();
-        if (entry.sourceScroll) entry.instance?.setScroll?.(entry.sourceScroll);
-      });
+    if (mode === 'source') return this.run(id, (entry) => this.switchViewport(entry, mode));
     return this.run(id, async (entry) => {
       if (mode === 'visual') {
         const document = this.app.getSnapshot(id)!.edit.document;
@@ -841,8 +842,7 @@ export class WorkspaceEditor {
           }
         }
       }
-      this.setMode(entry, mode);
-      entry.instance?.focus();
+      this.switchViewport(entry, mode);
     });
   }
   cancelPreparation(id: string): void {
@@ -891,7 +891,7 @@ export class WorkspaceEditor {
       const plan = ['set-link', 'remove-link', 'set-image', 'remove-image'].includes(chosen.kind)
         ? planLinkEdit(parsed, frame.selection, chosen as LinkAction)
         : chosen.kind === 'inline' || chosen.kind === 'heading'
-          ? planBasicMarkdown(parsed, frame.selection, chosen)
+          ? planBasicMarkdown(parsed, frame.selection, chosen, entry.view.mode === 'visual')
           : ((chosen.kind === 'replace-text' || chosen.kind === 'insert-text') && codeBody) ||
               [
                 'insert-code-block',

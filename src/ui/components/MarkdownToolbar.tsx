@@ -350,6 +350,8 @@ export function MarkdownToolbar({
             >
               Открыть ссылку
             </button>
+          </CommandMenu>
+          <CommandMenu title="Таблица" group="markdown-commands">
             <button
               disabled={disabled || state.composing}
               onClick={() =>
@@ -360,8 +362,6 @@ export function MarkdownToolbar({
             >
               Вставить таблицу…
             </button>
-          </CommandMenu>
-          <CommandMenu title="Таблица" group="markdown-commands">
             {(
               [
                 ['table-add-row', 'Добавить строку'],

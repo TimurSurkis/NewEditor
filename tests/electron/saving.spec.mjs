@@ -114,6 +114,36 @@ test('Диалог черновиков открывается без докум
   }
 });
 
+test('Уведомление о черновиках скрывается до перезапуска, восстановление остаётся в меню', async () => {
+  let f = await fixture();
+  try {
+    await createDocument(f.page, 'Markdown');
+    await f.append('Сохранить черновик');
+    await expect.poll(f.drafts).toEqual(['Сохранить черновик']);
+    await f.crash();
+    f = await fixture(f.folder);
+    let notice = f.page.getByRole('button', { name: 'Посмотреть черновики' });
+    await expect(notice).toBeVisible();
+    await f.page.getByRole('button', { name: 'Скрыть уведомление о черновиках' }).click();
+    await expect(notice).toHaveCount(0);
+    await expect(commandMenu(f.page, 'Файл')).toBeFocused();
+    await clickCommand(f.page, 'Файл', 'Восстановление черновиков…');
+    const dialog = f.page.getByRole('dialog', { name: 'Восстановление черновиков' });
+    await expect(dialog).toContainText('Без имени.md');
+    await dialog.press('Escape');
+    await expect(notice).toHaveCount(0);
+    await f.crash();
+    f = await fixture(f.folder);
+    notice = f.page.getByRole('button', { name: 'Посмотреть черновики' });
+    await expect(notice).toBeVisible();
+    await notice.click();
+    await f.page.getByRole('button', { name: 'Восстановить черновик' }).click();
+    await expect(f.content()).toHaveText('Сохранить черновик');
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('P7.3: новый Markdown восстанавливается после повторных сбоев, включая правку и BOM', async () => {
   let f = await fixture();
   try {

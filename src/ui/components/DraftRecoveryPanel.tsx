@@ -21,6 +21,7 @@ export function DraftRecoveryPanel({
   const [choices, setChoices] = useState<readonly { id: string; displayName: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [noticeHidden, setNoticeHidden] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const restored = useRef(new Set<string>());
   const dialog = useRef<HTMLDialogElement>(null);
@@ -60,7 +61,7 @@ export function DraftRecoveryPanel({
 
   return (
     <>
-      {choices.length > 0 && !open && (
+      {choices.length > 0 && !open && !noticeHidden && (
         <p className="workspace-notice" aria-live="polite">
           Найдены черновики.{' '}
           <button
@@ -71,6 +72,15 @@ export function DraftRecoveryPanel({
             }}
           >
             Посмотреть черновики
+          </button>{' '}
+          <button
+            aria-label="Скрыть уведомление о черновиках"
+            onClick={() => {
+              setNoticeHidden(true);
+              returnFocus();
+            }}
+          >
+            ×
           </button>
         </p>
       )}

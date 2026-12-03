@@ -173,15 +173,6 @@ export function Workspace({
           Ожидание подтверждения ввода…
         </p>
       )}
-      <DraftRecoveryPanel
-        recovery={recovery}
-        workspace={workspace}
-        disabled={state.opening || state.transitioning || state.ending}
-        open={recoveryOpen}
-        setOpen={setRecoveryOpen}
-        returnFocus={() => fileMenu.current?.focus()}
-        storageFailed={storageFailed}
-      />
       {state.errors.length > 0 && (
         <section role="alert" className="workspace-errors">
           <ul>
@@ -388,6 +379,15 @@ export function Workspace({
           </div>
         </section>
       )}
+      <DraftRecoveryPanel
+        recovery={recovery}
+        workspace={workspace}
+        disabled={state.opening || state.transitioning || state.ending}
+        open={recoveryOpen}
+        setOpen={setRecoveryOpen}
+        returnFocus={() => fileMenu.current?.focus()}
+        storageFailed={storageFailed}
+      />
     </main>
   );
 }

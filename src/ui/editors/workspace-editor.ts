@@ -157,19 +157,91 @@ export class WorkspaceEditor {
   private assets: DocumentAssets | null = null;
   private saveNewImageOwner: ((id: string) => Promise<boolean>) | null = null;
   private imageSaveAsState: ((id: string) => { busy: boolean; generation: number }) | null = null;
+  private writeImageToClipboard:
+    | ((image: {
+        readonly base64: string;
+        readonly mimeType: string;
+      }) => Promise<Result<null, { readonly message: string }>>)
+    | undefined;
   private readonly imports = new Set<string>();
 
   setAssets(
     assets: DocumentAssets,
     saveNewOwner: (id: string) => Promise<boolean>,
     saveAsState: (id: string) => { busy: boolean; generation: number },
+    writeImageToClipboard?: WorkspaceEditor['writeImageToClipboard'],
   ): void {
     this.assets = assets;
     this.saveNewImageOwner = saveNewOwner;
     this.imageSaveAsState = saveAsState;
+    this.writeImageToClipboard = writeImageToClipboard;
   }
 
-  private async importImage(entry: Entry, files: FileList, selection: SourceSelection | null) {
+  private cutImage(entry: Entry, relativeUrl: string, range: SourceSelection): void {
+    const assets = this.assets;
+    const write = this.writeImageToClipboard;
+    const id = entry.id;
+    const frame = this.frame(entry);
+    const owner = frame.state.document.location;
+    if (!assets || !write || !owner) {
+      this.report(id, 'Изображение недоступно для копирования');
+      return;
+    }
+    const generation = this.generation;
+    const saveAs = this.imageSaveAsState?.(id);
+    if (saveAs?.busy) {
+      this.report(id, 'Дождитесь завершения команды «Сохранить как» перед вырезанием изображения');
+      return;
+    }
+    const sameContext = () =>
+      this.entries.get(id) === entry &&
+      this.active === id &&
+      this.generation === generation &&
+      entry.view.mode === 'visual' &&
+      !entry.view.composing &&
+      entry.view.pending === null &&
+      !this.locked.has(id) &&
+      this.imageSaveAsState?.(id)?.generation === saveAs?.generation &&
+      this.app.getSnapshot(id)?.edit.stateRevision === frame.state.stateRevision &&
+      entry.view.selection.anchor === frame.selection.anchor &&
+      entry.view.selection.head === frame.selection.head;
+    void this.run(id, async () => {
+      const stale = () => this.report(id, 'Выбор изменился; изображение не вырезано');
+      if (!sameContext()) return stale();
+      const plan = planLinkEdit(this.parse(entry), range, { kind: 'remove-image' });
+      if (!plan.ok) {
+        this.report(id, 'Нельзя вырезать изображение из этой структуры Markdown');
+        return;
+      }
+      const tx = edit(frame, plan.value.body.changes, plan.value.selection);
+      if (!tx.ok) {
+        this.report(id, tx.error.message);
+        return;
+      }
+      const image = await assets.resolve(id, owner, relativeUrl);
+      if (!sameContext()) return stale();
+      if (!image.ok) {
+        this.report(id, `Не удалось скопировать изображение: ${image.error.message}`);
+        return;
+      }
+      const copied = await write(image.value);
+      if (!sameContext()) return stale();
+      if (!copied.ok) {
+        this.report(id, copied.error.message);
+        return;
+      }
+      const result = this.command(entry, () => this.app.apply(id, tx.value));
+      if (result.ok) entry.instance?.render(result.value);
+      else this.report(id, result.error.message);
+    });
+  }
+
+  private async importImage(
+    entry: Entry,
+    files: FileList,
+    selection: SourceSelection | null,
+    appendBlock = false,
+  ) {
     const assets = this.assets;
     const id = entry.id;
     if (!assets || this.imports.has(id)) return;
@@ -214,13 +286,14 @@ export class WorkspaceEditor {
       kind: 'set-image',
       url,
       alt: 'Изображение',
+      appendBlock,
     });
     this.imports.add(id);
     try {
       if (!(await this.flush(id)).ok) return;
       if (!sameContext()) return stale();
       const parsed = this.parse(entry);
-      if (markdownLinkContext(parsed, selection, true)) {
+      if (!appendBlock && markdownLinkContext(parsed, selection, true)) {
         this.report(id, 'Выберите место вне уже существующего изображения');
         return;
       }
@@ -455,6 +528,7 @@ export class WorkspaceEditor {
     const target = document.activeElement;
     if (!target || !entry.element?.contains(target)) return;
     if (command !== 'paste') {
+      if (command === 'cut' && entry.instance.cutSelectedImage?.()) return;
       if (command === 'cut') this.app.breakUndoGroup(id);
       document.execCommand(command);
       if (command === 'cut') this.app.breakUndoGroup(id);
@@ -682,8 +756,10 @@ export class WorkspaceEditor {
     return {
       ...(assets && entry.view.markdown
         ? {
-            importImage: (files, selection) => void this.importImage(entry, files, selection),
+            importImage: (files, selection, appendBlock) =>
+              void this.importImage(entry, files, selection, appendBlock),
             resolveImage: (owner, url) => assets.resolve(entry.id, owner, url),
+            cutImage: (url, range) => this.cutImage(entry, url, range),
           }
         : {}),
       dispatch: (tx) => this.command(entry, () => this.app.apply(entry.id, tx)),

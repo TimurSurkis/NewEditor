@@ -73,6 +73,15 @@ class VisualEditor implements EditorInstance {
         if (
           (event.ctrlKey || event.metaKey) &&
           !event.altKey &&
+          !event.shiftKey &&
+          !event.isComposing &&
+          (event.key.toLowerCase() === 'x' || event.code === 'KeyX') &&
+          this.cutSelectedImage()
+        )
+          return true;
+        if (
+          (event.ctrlKey || event.metaKey) &&
+          !event.altKey &&
           (event.key.toLowerCase() === 'a' || event.code === 'KeyA')
         ) {
           if (!this.composition.active && !this.composition.error)
@@ -224,9 +233,15 @@ class VisualEditor implements EditorInstance {
             return true;
           }
           const selection = this.view.state.selection;
+          if (this.cutSelectedImage()) {
+            event.preventDefault();
+            return true;
+          }
           let opaque = false;
+          let image = false;
           this.view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
             if (node.type.name.startsWith('opaque')) opaque = true;
+            if (node.type.name === 'image') image = true;
           });
           if (!opaque && !this.composition.error) {
             if (
@@ -250,6 +265,18 @@ class VisualEditor implements EditorInstance {
                 ),
               );
               this.replace(selection.from, selection.to, '');
+              return true;
+            }
+            if (image) {
+              event.preventDefault();
+              this.host.reportError(
+                {
+                  code: 'unsupported',
+                  message: 'Для вырезания изображения выделите его отдельно',
+                  retryable: false,
+                },
+                null,
+              );
               return true;
             }
             return false;
@@ -362,6 +389,18 @@ class VisualEditor implements EditorInstance {
         },
         click: (_view, event) => {
           const target = event.target;
+          const image = target instanceof Element ? target.closest('[data-image-alt]') : null;
+          if (image && !this.composition.active && !this.composition.error) {
+            const at = this.view.posAtDOM(image, 0, -1);
+            if (this.view.state.doc.nodeAt(at)?.type.name === 'image') {
+              event.preventDefault();
+              this.view.focus();
+              this.view.dispatch(
+                this.view.state.tr.setSelection(NodeSelection.create(this.view.state.doc, at)),
+              );
+              return true;
+            }
+          }
           if (target instanceof HTMLInputElement && target.dataset['taskKey'] !== undefined) {
             event.preventDefault();
             if (this.composition.active || this.composition.error) return true;
@@ -405,25 +444,31 @@ class VisualEditor implements EditorInstance {
           }
         } else {
           this.view.updateState(this.view.state.apply(transaction));
+          const selection = transaction.selection;
           const selected =
-            transaction.selection instanceof AllSelection
+            selection instanceof AllSelection
               ? { anchor: 0, head: this.frame.state.document.text.length }
-              : boundedSelection(this.frame.state.document.text, {
-                  anchor: toSource(
-                    this.projection,
-                    transaction.selection.anchor,
-                    transaction.selection.anchor <= transaction.selection.head ? 1 : -1,
-                  ),
-                  head: toSource(
-                    this.projection,
-                    transaction.selection.head,
-                    transaction.selection.empty
-                      ? 1
-                      : transaction.selection.anchor <= transaction.selection.head
-                        ? -1
-                        : 1,
-                  ),
-                });
+              : selection instanceof NodeSelection && selection.node.type.name === 'image'
+                ? {
+                    anchor: Number(selection.node.attrs['from']),
+                    head: Number(selection.node.attrs['to']),
+                  }
+                : boundedSelection(this.frame.state.document.text, {
+                    anchor: toSource(
+                      this.projection,
+                      transaction.selection.anchor,
+                      transaction.selection.anchor <= transaction.selection.head ? 1 : -1,
+                    ),
+                    head: toSource(
+                      this.projection,
+                      transaction.selection.head,
+                      transaction.selection.empty
+                        ? 1
+                        : transaction.selection.anchor <= transaction.selection.head
+                          ? -1
+                          : 1,
+                    ),
+                  });
           this.frame = { ...this.frame, selection: selected };
           host.selectionChanged(selected);
         }
@@ -440,17 +485,41 @@ class VisualEditor implements EditorInstance {
           this.host.importImage(data.files, this.frame.selection);
           return;
         }
+        const lastBlock = this.view.dom.lastElementChild;
+        if (lastBlock && drop.clientY > lastBlock.getBoundingClientRect().bottom) {
+          const end = this.frame.state.document.text.length;
+          this.host.importImage(data.files, { anchor: end, head: end }, true);
+          return;
+        }
         const hit = this.view.posAtCoords({ left: drop.clientX, top: drop.clientY });
+        const target = drop.target;
+        if (target instanceof Element && target.closest('[data-opaque], pre')) {
+          this.host.reportError(
+            {
+              code: 'unsupported',
+              message: 'В код или защищённую разметку нельзя вставить изображение',
+              retryable: false,
+            },
+            null,
+          );
+          return;
+        }
         const span =
           hit &&
           this.projection.spans.find(
             (span) => span.editable && span.pmFrom <= hit.pos && hit.pos <= span.pmTo,
           );
         const offset = hit && span ? toSource(this.projection, hit.pos) : null;
-        this.host.importImage(
-          data.files,
-          offset === null ? null : { anchor: offset, head: offset },
-        );
+        if (offset === null)
+          this.host.reportError(
+            {
+              code: 'unsupported',
+              message: 'Перетащите изображение на текст, пустую строку или под последний блок',
+              retryable: false,
+            },
+            null,
+          );
+        else this.host.importImage(data.files, { anchor: offset, head: offset });
         return;
       }
       const error: CommandError = {
@@ -790,6 +859,25 @@ class VisualEditor implements EditorInstance {
   }
   focus(): void {
     this.view.focus();
+  }
+  cutSelectedImage(): boolean {
+    const selection = this.view.state.selection;
+    if (!(selection instanceof NodeSelection) || selection.node.type.name !== 'image') return false;
+    if (!this.frame.editable || this.composition.active || this.composition.error) return true;
+    const { url, from, to } = selection.node.attrs;
+    if (typeof url === 'string' && this.host.cutImage)
+      this.host.cutImage(url, { anchor: Number(from), head: Number(to) });
+    else
+      this.host.reportError(
+        {
+          code: 'unsupported',
+          message:
+            'Изображение недоступно для копирования. Его разметку можно удалить клавишей Delete.',
+          retryable: false,
+        },
+        null,
+      );
+    return true;
   }
   revealSelection(): void {
     this.view.dispatch(this.view.state.tr.scrollIntoView());

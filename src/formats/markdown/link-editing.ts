@@ -1,4 +1,4 @@
-import { validSelection, validateSnapshot } from '../../core';
+import { preferredLineEnding, validSelection, validateSnapshot } from '../../core';
 import type { Result, SourceSelection } from '../../core';
 import type { Nodes } from 'mdast';
 import { descendants, parseMarkdown, sourceRange, visualInsert } from './markdown';
@@ -22,6 +22,7 @@ export type LinkAction =
       readonly title?: string;
       readonly alt?: string;
       readonly convertReference?: boolean;
+      readonly appendBlock?: boolean;
     };
 export type UrlTarget = {
   readonly kind: 'external' | 'relative' | 'fragment';
@@ -121,17 +122,53 @@ const fail = (
 ): Result<never, MarkdownCommandError> => ({ ok: false, error: { code: 'unsupported', message } });
 const shape = (node: unknown) =>
   JSON.stringify(node, (key, value: unknown) => (key === 'position' ? undefined : value));
+
+function imageBlockPlacement(parsed: ParsedMarkdown, at: number, append: boolean) {
+  const { text, tree } = parsed;
+  const lineStart =
+    at === 0 ? 0 : Math.max(text.lastIndexOf('\n', at - 1), text.lastIndexOf('\r', at - 1)) + 1;
+  const blank = /^[ \t]*(?=\r\n|\r|\n|$)/.test(text.slice(lineStart));
+  if (append ? at !== text.length : !blank) return null;
+  if (
+    !append &&
+    tree.children.some((node) => sourceRange(node).from <= at && sourceRange(node).to >= at)
+  )
+    return null;
+  const from = blank ? lineStart : at;
+  const next = tree.children.findIndex((node) => sourceRange(node).from >= from);
+  const index = next === -1 ? tree.children.length : next;
+  const before = tree.children[index - 1];
+  const after = tree.children[index];
+  const lineEnding = preferredLineEnding(text);
+  const missingEndings = (gap: string) =>
+    lineEnding.repeat(Math.max(0, 2 - (gap.match(/\r\n|\r|\n/g)?.length ?? 0)));
+  return {
+    from,
+    index,
+    prefix: before ? missingEndings(text.slice(sourceRange(before).to, from)) : '',
+    suffix: after ? missingEndings(text.slice(from, sourceRange(after).from)) : '',
+  };
+}
+
 export function planLinkEdit(
   parsed: ParsedMarkdown,
   selection: SourceSelection,
   action: LinkAction,
 ): Result<MarkdownPlan, MarkdownCommandError> {
   if (!validSelection(parsed.text, selection)) return fail();
-  const image = action.kind.endsWith('image'),
-    context = markdownLinkContext(parsed, selection, image);
+  const image = action.kind.endsWith('image');
   const from = Math.min(selection.anchor, selection.head),
     to = Math.max(selection.anchor, selection.head);
   const empty = !parsed.tree.children.length && from === to && !parsed.text.trim();
+  const placement =
+    action.kind === 'set-image' && from === to
+      ? imageBlockPlacement(parsed, from, action.appendBlock === true)
+      : null;
+  const context = placement ? null : markdownLinkContext(parsed, selection, image);
+  const incompatible = () =>
+    action.kind === 'set-image'
+      ? fail('Вставьте изображение в обычный текст или на пустую строку')
+      : fail();
   const all = descendants(parsed.tree);
   if (
     all.some(
@@ -143,10 +180,16 @@ export function planLinkEdit(
         sourceRange(n).to > from,
     )
   )
-    return fail();
+    return action.kind === 'set-image'
+      ? fail('В код или защищённую разметку нельзя вставить изображение')
+      : fail();
   const removing = action.kind === 'remove-link' || action.kind === 'remove-image';
   if (removing && !context) return fail();
-  const range = context ? sourceRange(context.node) : { from, to };
+  const range = placement
+    ? { from: placement.from, to: placement.from }
+    : context
+      ? sourceRange(context.node)
+      : { from, to };
   const trailingImageSpace = (end: number) =>
     action.kind === 'set-image' &&
     !context &&
@@ -162,8 +205,11 @@ export function planLinkEdit(
   const block = all.find(
     (n) => ['paragraph', 'heading', 'tableCell'].includes(n.type) && covers(n),
   );
-  if ((!block && !empty) || (block && descendants(block).some((n) => n.type === 'html')))
-    return fail();
+  if (
+    !placement &&
+    ((!block && !empty) || (block && descendants(block).some((n) => n.type === 'html')))
+  )
+    return incompatible();
   const labelRange =
     context && 'children' in context.node && context.node.children.length
       ? {
@@ -278,6 +324,7 @@ export function planLinkEdit(
             : null;
         if (
           !empty &&
+          !placement &&
           (!leafRange ||
             (boundaries &&
               (!boundaries.includes(from - leafRange.from) ||
@@ -289,7 +336,7 @@ export function planLinkEdit(
                 sourceRange(n).to >= to,
             ))
         )
-          return fail();
+          return incompatible();
       }
       const body = label === undefined ? rawLabel : visualInsert(parsed.text, label, 'text');
       if (!image && !body) return fail('Введите непустую подпись ссылки');
@@ -306,23 +353,28 @@ export function planLinkEdit(
         ')';
     }
   }
+  const markStart = range.from + (placement?.prefix.length ?? 0);
+  const markEnd = markStart + insert.length;
+  if (placement) insert = placement.prefix + insert + placement.suffix;
   const next = parseMarkdown(
     parsed.text.slice(0, range.from) + insert + parsed.text.slice(range.to),
   );
-  const top = empty ? 0 : parsed.tree.children.findIndex(covers);
+  const top = placement?.index ?? (empty ? 0 : parsed.tree.children.findIndex(covers));
+  const addsBlock = empty || placement !== null;
   const removesBlock =
     action.kind === 'remove-image' &&
     block?.type === 'paragraph' &&
+    parsed.tree.children[top] === block &&
     'children' in block &&
     block.children.length === 1 &&
     block.children[0] === context?.node;
   if (
     top < 0 ||
     next.tree.children.length !==
-      parsed.tree.children.length + (empty ? 1 : removesBlock ? -1 : 0) ||
+      parsed.tree.children.length + (addsBlock ? 1 : removesBlock ? -1 : 0) ||
     shape(next.tree.children.slice(0, top)) !== shape(parsed.tree.children.slice(0, top)) ||
     shape(next.tree.children.slice(top + (removesBlock ? 0 : 1))) !==
-      shape(parsed.tree.children.slice(top + (empty ? 0 : 1)))
+      shape(parsed.tree.children.slice(top + (addsBlock ? 0 : 1)))
   )
     return fail('Результат изменяет соседей; операция отклонена');
   const newNode =
@@ -330,8 +382,8 @@ export function planLinkEdit(
     descendants(next.tree.children[top]!).find(
       (n) =>
         (image ? ['image', 'imageReference'] : ['link', 'linkReference']).includes(n.type) &&
-        sourceRange(n).from === range.from &&
-        sourceRange(n).to === range.from + insert.length,
+        sourceRange(n).from === markStart &&
+        sourceRange(n).to === markEnd,
     );
   if (!removing && !newNode) return fail('Разметка подписи неоднозначна');
   if (
@@ -344,7 +396,7 @@ export function planLinkEdit(
       afterText = inlineText(next.tree.children[top]!);
     if (!afterText.includes(expected)) return fail();
   }
-  const at = range.from + (removing ? 0 : image ? 2 : 1);
+  const at = markStart + (removing ? 0 : image ? 2 : 1);
   return {
     ok: true,
     value: {

@@ -1,8 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { Result } from '../../../core';
 import type { PortError, SaveResult } from '../../../ports';
-import { channels, closeRequested, resourceNotification } from '../shared/contracts';
-import type { DesktopApi, ResourceNotification } from '../shared/contracts';
+import {
+  channels,
+  closeRequested,
+  overwriteRequested,
+  resourceNotification,
+} from '../shared/contracts';
+import type { DesktopApi, OverwriteRequest, ResourceNotification } from '../shared/contracts';
 
 async function request<T>(
   channel: (typeof channels)[keyof typeof channels],
@@ -25,6 +30,7 @@ const desktop: DesktopApi = {
   getAppInfo: () => request(channels.appInfo),
   getStorageHealth: () => request(channels.storageHealth),
   readClipboard: (imageAllowed) => request(channels.readClipboard, imageAllowed),
+  writeClipboardImage: (bytes) => request(channels.writeClipboardImage, bytes),
   pickOpen: () => request(channels.pickOpen),
   loadDocument: (ref) => request(channels.loadDocument, { ref }),
   listHistory: (ref) => request(channels.listHistory, { ref }),
@@ -48,6 +54,13 @@ const desktop: DesktopApi = {
     };
   },
   resolveClose: (proceed) => request(channels.resolveClose, { proceed }),
+  onOverwriteRequested(listener) {
+    const callback = (_event: Electron.IpcRendererEvent, prompt: OverwriteRequest) =>
+      listener(prompt);
+    ipcRenderer.on(overwriteRequested, callback);
+    return () => ipcRenderer.removeListener(overwriteRequested, callback);
+  },
+  resolveOverwrite: (input) => request(channels.resolveOverwrite, input),
   refreshResources: () => request(channels.refreshResources),
   watchResource(ref, listener, onError) {
     const subscriptionId = crypto.randomUUID();

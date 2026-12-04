@@ -10,6 +10,9 @@ it('renderer передаёт операции и историю через фи
     async readClipboard() {
       return { ok: true, value: { kind: 'text', text: '' } };
     },
+    async writeClipboardImage() {
+      return { ok: true, value: null };
+    },
     addAsset: vi.fn(async () => ({ ok: true as const, value: { relativeUrl: 'image.png' } })),
     resolveAsset: vi.fn(async () => ({
       ok: true as const,
@@ -69,6 +72,12 @@ it('renderer передаёт операции и историю через фи
       return () => {};
     },
     async resolveClose() {
+      return { ok: true, value: null };
+    },
+    onOverwriteRequested() {
+      return () => {};
+    },
+    async resolveOverwrite() {
       return { ok: true, value: null };
     },
     watchResource: vi.fn(() => () => {}),

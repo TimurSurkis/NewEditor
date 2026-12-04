@@ -1,10 +1,16 @@
 import { mkdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, shell } from 'electron';
 import { MAX_ASSET_BYTES } from '../../../ports';
 import type { PortError } from '../../../ports';
-import { channels, closeRequested, resourceNotification } from '../shared/contracts';
+import {
+  channels,
+  closeRequested,
+  overwriteRequested,
+  resourceNotification,
+} from '../shared/contracts';
 import type { DesktopIpcMap } from '../shared/contracts';
 import { openServiceDatabase } from './database';
 import type { ServiceDatabase } from './database';
@@ -14,6 +20,7 @@ import { createLocalServices } from './persistence/local-services';
 import type { LocalServices } from './persistence/local-services';
 import { createFileIpc, fileIpcFailure } from './file-ipc';
 import { fields } from './persistence/save-data';
+import { rasterHeader } from './persistence/raster-header';
 
 app.setName('NewEditor');
 const profile = process.env['NEWEDITOR_USER_DATA'];
@@ -84,6 +91,12 @@ async function createWindow(): Promise<void> {
   let rendererReady = false,
     closeWaiting = false,
     closeApproved = false;
+  let overwrite: { id: string; resolve: (replace: boolean) => void } | null = null;
+  const finishOverwrite = (replace: boolean) => {
+    const request = overwrite;
+    overwrite = null;
+    request?.resolve(replace);
+  };
   const resetClient = () => {
     fileIpc?.close();
     fileIpc = localServices
@@ -113,6 +126,18 @@ async function createWindow(): Promise<void> {
               return selected.canceled ? null : (selected.filePath ?? null);
             },
             async confirmOverwrite(displayName) {
+              if (process.platform === 'linux') {
+                if (!rendererReady || overwrite || next.isDestroyed()) return false;
+                const id = randomUUID();
+                return new Promise<boolean>((resolve) => {
+                  overwrite = { id, resolve };
+                  try {
+                    next.webContents.send(overwriteRequested, { id, displayName });
+                  } catch {
+                    finishOverwrite(false);
+                  }
+                });
+              }
               const result = await dialog.showMessageBox(next, {
                 type: 'warning',
                 message: `Заменить файл «${displayName}»?`,
@@ -176,11 +201,13 @@ async function createWindow(): Promise<void> {
     }
   });
   next.webContents.on('did-navigate', () => {
+    finishOverwrite(false);
     rendererReady = false;
     closeWaiting = false;
     closeApproved = false;
     if (!quitting) resetClient();
   });
+  next.webContents.on('render-process-gone', () => finishOverwrite(false));
   next.webContents.on('will-prevent-unload', () => {
     exitRequested = false;
   });
@@ -205,6 +232,7 @@ async function createWindow(): Promise<void> {
   next.webContents.session.setPermissionCheckHandler(() => false);
   next.once('ready-to-show', () => next.show());
   next.on('closed', () => {
+    finishOverwrite(false);
     fileIpc?.close();
     fileIpc = null;
     window = null;
@@ -286,6 +314,24 @@ async function createWindow(): Promise<void> {
             };
           }
         }
+        if (channel === channels.resolveOverwrite) {
+          try {
+            const data = fields(input, ['id', 'replace']);
+            if (!overwrite || data['id'] !== overwrite.id || typeof data['replace'] !== 'boolean')
+              throw new Error('overwrite');
+            finishOverwrite(data['replace']);
+            return { ok: true, value: null };
+          } catch {
+            return {
+              ok: false,
+              error: {
+                code: 'invalid-input',
+                message: 'Некорректное подтверждение замены',
+                retryable: false,
+              },
+            };
+          }
+        }
         if (channel === channels.storageHealth) {
           if (!database || !localServices) return unavailable();
           const ready = await localServices.ready;
@@ -299,8 +345,9 @@ async function createWindow(): Promise<void> {
             };
           }
         }
-        if (channel === channels.readClipboard) {
-          if (typeof input !== 'boolean')
+        if (channel === channels.readClipboard || channel === channels.writeClipboardImage) {
+          const writing = channel === channels.writeClipboardImage;
+          if (writing ? !(input instanceof Uint8Array) : typeof input !== 'boolean')
             return fileIpcFailure(
               channel,
               {
@@ -317,6 +364,27 @@ async function createWindow(): Promise<void> {
               input,
             );
           try {
+            if (input instanceof Uint8Array) {
+              if (
+                input.byteLength > MAX_ASSET_BYTES ||
+                rasterHeader(Buffer.from(input.buffer, input.byteOffset, input.byteLength))
+                  ?.mimeType !== 'image/png'
+              )
+                return {
+                  ok: false,
+                  error: {
+                    code: 'invalid-input',
+                    message: 'В буфер можно скопировать только PNG размером до 20 МиБ',
+                    retryable: false,
+                  },
+                };
+              await clipboard.write([
+                new ClipboardItem({
+                  'image/png': new Blob([new Uint8Array(input)], { type: 'image/png' }),
+                }),
+              ]);
+              return { ok: true, value: null };
+            }
             if (input) {
               const items = await clipboard.read();
               const image = items.find((item) => item.types.includes('image/png'));
@@ -352,7 +420,9 @@ async function createWindow(): Promise<void> {
               ok: false,
               error: {
                 code: 'io-error',
-                message: 'Не удалось прочитать буфер обмена',
+                message: writing
+                  ? 'Не удалось скопировать изображение в буфер обмена'
+                  : 'Не удалось прочитать буфер обмена',
                 retryable: true,
               },
             };

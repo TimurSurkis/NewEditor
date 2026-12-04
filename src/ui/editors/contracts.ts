@@ -35,13 +35,15 @@ export interface EditorHost {
   scrollChanged?(mode: EditorMode, position: EditorScroll): void;
   reportError(error: CommandError, pendingInput: string | null): void;
   requestSource(selection: SourceSelection): void;
-  importImage?(files: FileList, selection: SourceSelection | null): void;
+  importImage?(files: FileList, selection: SourceSelection | null, appendBlock?: boolean): void;
+  cutImage?(relativeUrl: string, range: SourceSelection): void;
   resolveImage?(owner: StorageRef, url: string): ReturnType<DocumentAssets['resolve']>;
 }
 export interface EditorInstance {
   render(frame: EditorFrame): void;
   flush(): Promise<Result<void, CommandError>>;
   focus(): void;
+  cutSelectedImage?(): boolean;
   revealSelection?(): void;
   setVisible?(visible: boolean): void;
   getScroll?(): EditorScroll;

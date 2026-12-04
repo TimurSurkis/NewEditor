@@ -9,6 +9,29 @@ import {
 import { createMemoryStorage } from '../../memory';
 import { createRendererStorage } from './local-storage';
 import { scheduleDrafts } from './draft-scheduler';
+import { installOverwriteDialog } from './overwrite-dialog';
+
+async function copyImageToClipboard(image: { base64: string; mimeType: string }) {
+  try {
+    const bytes = Uint8Array.from(atob(image.base64), (char) => char.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('canvas');
+      context.drawImage(bitmap, 0, 0);
+      const png = await canvas.convertToBlob({ type: 'image/png' });
+      return await window.desktop.writeClipboardImage(new Uint8Array(await png.arrayBuffer()));
+    } finally {
+      bitmap.close();
+    }
+  } catch {
+    return {
+      ok: false as const,
+      error: { message: 'Не удалось подготовить изображение для буфера обмена' },
+    };
+  }
+}
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Не найден корневой элемент интерфейса');
@@ -64,6 +87,7 @@ function startWorkspace(root: HTMLElement): void {
           generation: tab?.saveAsGeneration ?? 0,
         };
       },
+      copyImageToClipboard,
     );
   editor.setLinkOpener(async (id, url) => {
     const document = documents.getSnapshot(id)?.edit.document;
@@ -91,6 +115,7 @@ function startWorkspace(root: HTMLElement): void {
   const stop = workspace.subscribe(synchronize);
   const stopDrafts = scheduleDrafts(workspace, documents);
   synchronize();
+  const stopOverwrite = installOverwriteDialog(root, window.desktop);
   let resolvingClose = false;
   const stopClose = window.desktop.onCloseRequested(() => {
     if (resolvingClose) return;
@@ -138,6 +163,7 @@ function startWorkspace(root: HTMLElement): void {
       stop();
       stopDrafts();
       stopClose();
+      stopOverwrite();
       editor.destroy();
       workspace.dispose();
     });

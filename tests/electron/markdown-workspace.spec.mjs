@@ -1637,18 +1637,32 @@ async function imageEvent(page, selector, dropAt = null) {
           }),
         );
       } else {
-        const text = editor.querySelector('p').firstChild;
-        const range = document.createRange();
-        range.setStart(text, dropAt);
-        range.collapse(true);
-        const box = range.getBoundingClientRect();
-        editor.dispatchEvent(
+        const target = dropAt === 'code' ? editor.querySelector('pre') : editor;
+        let x, y;
+        if (dropAt === 'below') {
+          const box = editor.getBoundingClientRect();
+          x = box.left + 20;
+          y = box.bottom - 8;
+        } else if (dropAt === 'code') {
+          const box = target.getBoundingClientRect();
+          x = box.left + 5;
+          y = box.top + 5;
+        } else {
+          const text = editor.querySelector('p').firstChild;
+          const range = document.createRange();
+          range.setStart(text, dropAt);
+          range.collapse(true);
+          const box = range.getBoundingClientRect();
+          x = box.left;
+          y = box.top + box.height / 2;
+        }
+        target.dispatchEvent(
           new window.DragEvent('drop', {
             dataTransfer: data,
             bubbles: true,
             cancelable: true,
-            clientX: box.left,
-            clientY: box.top + box.height / 2,
+            clientX: x,
+            clientY: y,
           }),
         );
       }
@@ -1967,6 +1981,87 @@ test('P6.3 MG-08: paste нового Markdown, отмена первого save,
     await openDocument(f.page);
     await f.mode(true);
     await expect(f.page.locator('img[alt="Изображение"]')).toHaveAttribute('src', /^blob:/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: вставка изображения в пустую строку и сброс под последним блоком', async () => {
+  const code = '```\r\nкод\r\n```';
+  const f = await fixture(`Первый\r\n\r\n${code}\r\n\r\n`);
+  const selector = '.workspace-visual-editor .ProseMirror';
+  try {
+    await f.mode(true);
+    await imageEvent(f.page, selector, 'code');
+    await expect(
+      f.page.getByText('В код или защищённую разметку нельзя вставить изображение'),
+    ).toBeVisible();
+    await expect(f.page.locator(`${selector} pre code`)).toHaveText('код');
+    await f.page.locator(`${selector} p`).last().click();
+    await imageEvent(f.page, selector);
+    await expect(f.page.locator(`${selector} [data-image-alt] img`)).toHaveCount(1);
+    await f.page.locator(`${selector} p`).first().click();
+    await imageEvent(f.page, selector, 'below');
+    await expect(f.page.locator(`${selector} [data-image-alt] img`)).toHaveCount(2);
+    await clickCommand(f.page, 'Файл', 'Сохранить');
+    await expect(f.page.getByTestId('save-state')).toHaveText('Сохранено');
+    const text = await readFile(f.path, 'utf8');
+    expect(text.split('\r\n\r\n').map((block) => block.replace(/\(.+\)/, ''))).toEqual([
+      'Первый',
+      code,
+      '![Изображение]',
+      '![Изображение]',
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('Visual: вырезание изображения сначала записывает буфер и поддерживает отмену', async () => {
+  const f = await fixture('Текст \n\n![Внешнее](https://example.test/a.png)');
+  const selector = '.workspace-visual-editor .ProseMirror';
+  try {
+    await f.mode(true);
+    const first = f.page.locator(`${selector} p`).first();
+    await first.evaluate((node) => {
+      node.closest('[contenteditable="true"]').focus();
+      window.getSelection().collapse(node.firstChild, node.firstChild.length);
+    });
+    await imageEvent(f.page, selector);
+    const image = f.page.locator(`${selector} [data-image-alt] img`);
+    await expect(image).toBeVisible();
+    await f.app.evaluate(({ clipboard }) => {
+      globalThis.failImageWrite = true;
+      clipboard.write = async (items) => {
+        if (globalThis.failImageWrite) throw new Error('test clipboard failure');
+        const png = await items[0].getType('image/png');
+        globalThis.testImageClipboard = [...new Uint8Array(await png.arrayBuffer()).slice(0, 8)];
+      };
+    });
+    await image.click();
+    await f.page.locator(selector).press('ControlOrMeta+x');
+    await expect(
+      f.page.getByText('Не удалось скопировать изображение в буфер обмена'),
+    ).toBeVisible();
+    await expect(image).toBeVisible();
+    await expect(f.page.getByText('Неподтверждённый ввод', { exact: true })).toHaveCount(0);
+    await f.app.evaluate(() => (globalThis.failImageWrite = false));
+    await first.click({ position: { x: 2, y: 8 } });
+    await image.click();
+    await clickCommand(f.page, 'Правка', 'Вырезать');
+    await expect(image).toHaveCount(0);
+    expect(await f.app.evaluate(() => globalThis.testImageClipboard)).toEqual([
+      137, 80, 78, 71, 13, 10, 26, 10,
+    ]);
+    await clickCommand(f.page, 'Правка', 'Отменить');
+    await expect(image).toBeVisible();
+    const remote = f.page.locator(`${selector} [data-image-alt="Внешнее"]`);
+    await remote.click();
+    await f.page.locator(selector).press('ControlOrMeta+x');
+    await expect(
+      f.page.getByText('Изображение недоступно для копирования', { exact: false }),
+    ).toBeVisible();
+    await expect(remote).toBeVisible();
   } finally {
     await f.cleanup();
   }

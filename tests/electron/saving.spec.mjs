@@ -449,10 +449,19 @@ test('P5.3: отмена/подтверждение Save As, точные пер
     await openDocument(f.page);
     await f.append('Z');
     await clickCommand(f.page, 'Файл', 'Сохранить как…');
+    const overwrite = f.page.getByRole('dialog', { name: 'Заменить файл «target.txt»?' });
+    if (process.platform === 'linux') {
+      const cancel = overwrite.getByRole('button', { name: 'Отмена' });
+      await expect(cancel).toBeFocused();
+      await cancel.press('Escape');
+      await expect(overwrite).toHaveCount(0);
+    }
     await expect(f.page.getByRole('tab', { name: /^source.txt/ })).toContainText('*');
     expect(await readFile(target, 'utf8')).toBe('preimage');
     await f.configure({ savePaths: [target], overwrite: true });
     await f.content().press('ControlOrMeta+Shift+s');
+    if (process.platform === 'linux')
+      await overwrite.getByRole('button', { name: 'Заменить' }).click();
     await expect(f.page.getByRole('tab', { name: 'target.txt', exact: true })).toBeVisible();
     expect(await readFile(target, 'utf8')).toBe(text + 'Z');
     expect(await readFile(source, 'utf8')).toBe(text);
@@ -472,6 +481,12 @@ test('P5.3: изменение цели во время подтверждени
     await createDocument(f.page, 'TXT');
     await f.append('ours');
     await clickCommand(f.page, 'Файл', 'Сохранить');
+    if (process.platform === 'linux') {
+      const overwrite = f.page.getByRole('dialog', { name: 'Заменить файл «target.txt»?' });
+      await expect(overwrite).toBeVisible();
+      await writeFile(path, 'external during confirmation');
+      await overwrite.getByRole('button', { name: 'Заменить' }).click();
+    }
     await expect(f.page.getByRole('alert')).toContainText('Цель изменилась');
     expect(await readFile(path, 'utf8')).toBe('external during confirmation');
     await expect(f.page.getByRole('tab', { name: /^Без имени 1.txt/ })).toContainText('*');

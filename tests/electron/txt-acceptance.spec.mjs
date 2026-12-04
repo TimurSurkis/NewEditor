@@ -261,6 +261,11 @@ test('P5.5 TXT-04: одинаковые имена независимы; Save As
     await f.page.getByRole('tab').nth(0).click();
     await f.configure({ savePath: paths[1], overwrite: true });
     await clickCommand(f.page, 'Файл', 'Сохранить как…');
+    if (process.platform === 'linux')
+      await f.page
+        .getByRole('dialog', { name: 'Заменить файл «текст.txt»?' })
+        .getByRole('button', { name: 'Заменить' })
+        .click();
     await expect(f.page.getByRole('alert').first()).toContainText('Операция требует завершения');
     await expect(f.page.getByRole('tab').nth(0)).toHaveText('текст.txt *');
     await expect(f.page.getByRole('tab').nth(1)).toHaveText('текст.txt');

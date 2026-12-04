@@ -42,6 +42,7 @@ export interface DesktopApi {
   getAppInfo(): Promise<Result<AppInfo, PortError>>;
   getStorageHealth(): Promise<Result<StorageHealth, PortError>>;
   readClipboard(imageAllowed: boolean): Promise<Result<ClipboardContent, PortError>>;
+  writeClipboardImage(bytes: Uint8Array): Promise<Result<null, PortError>>;
   pickOpen(): Promise<Result<OpenDialogResult | null, PortError>>;
   loadDocument(ref: StorageRef): Promise<Result<LoadedDocument, PortError>>;
   listHistory(ref: StorageRef): Promise<Result<readonly VersionSummary[], PortError>>;
@@ -56,6 +57,8 @@ export interface DesktopApi {
   reconcileOperation(operationId: string): Promise<SaveResult>;
   confirmClose(displayName: string): Promise<Result<CloseDecision, PortError>>;
   onCloseRequested(listener: () => void): () => void;
+  onOverwriteRequested(listener: (request: OverwriteRequest) => void): () => void;
+  resolveOverwrite(input: OverwriteAnswer): Promise<Result<null, PortError>>;
   resolveClose(proceed: boolean): Promise<Result<null, PortError>>;
   watchResource(
     ref: StorageRef,
@@ -63,6 +66,14 @@ export interface DesktopApi {
     onError: (error: PortError) => void,
   ): () => void;
   refreshResources(): Promise<Result<null, PortError>>;
+}
+export interface OverwriteRequest {
+  readonly id: string;
+  readonly displayName: string;
+}
+interface OverwriteAnswer {
+  readonly id: string;
+  readonly replace: boolean;
 }
 export type ResourceNotification = { readonly subscriptionId: string } & (
   { readonly event: ResourceEvent } | { readonly error: PortError }
@@ -95,6 +106,10 @@ export interface DesktopIpcMap {
   'clipboard:read': {
     readonly request: boolean;
     readonly response: Result<ClipboardContent, PortError>;
+  };
+  'clipboard:write-image': {
+    readonly request: Uint8Array;
+    readonly response: Result<null, PortError>;
   };
   'dialog:open': {
     readonly request: null;
@@ -145,6 +160,10 @@ export interface DesktopIpcMap {
     readonly request: { readonly displayName: string };
     readonly response: Result<CloseDecision, PortError>;
   };
+  'dialog:resolve-overwrite': {
+    readonly request: OverwriteAnswer;
+    readonly response: Result<null, PortError>;
+  };
   'window:ready': { readonly request: null; readonly response: Result<null, PortError> };
   'window:resolve-close': {
     readonly request: { readonly proceed: boolean };
@@ -162,6 +181,7 @@ export const channels = {
   appInfo: 'app:info',
   storageHealth: 'storage:health',
   readClipboard: 'clipboard:read',
+  writeClipboardImage: 'clipboard:write-image',
   pickOpen: 'dialog:open',
   loadDocument: 'document:load',
   listHistory: 'history:list',
@@ -175,8 +195,10 @@ export const channels = {
   getOperation: 'operation:get',
   reconcileOperation: 'operation:reconcile',
   confirmClose: 'dialog:close',
+  resolveOverwrite: 'dialog:resolve-overwrite',
   windowReady: 'window:ready',
   resolveClose: 'window:resolve-close',
 } as const;
 export const closeRequested = 'window:close-request';
+export const overwriteRequested = 'dialog:overwrite-request';
 export const resourceNotification = 'resource:notification';
